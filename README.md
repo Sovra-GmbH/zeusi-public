@@ -214,6 +214,10 @@ Short aliases: `startup`, `search`, `log_decision`, `context_for_task` / `prime`
 | `wall report`, `wall audit`, `wall allow <uri> <sha256>` | Quarantined items (no content); rows that break the live wall; owner-only: let one exact item past a soft content rule. |
 | `mcp-token mint\|list\|revoke` | Offline token admin for the hosted MCP server. |
 
+## Official MCP Registry
+
+The hosted server's registry metadata is in [`server.json`](server.json). The intended official name is `ai.zeusi/mcp`. Website: [zeusi.ai](https://zeusi.ai). Privacy: [zeusi.ai/privacy](https://zeusi.ai/privacy). How a maintainer publishes a version: [`docs/mcp-registry.md`](docs/mcp-registry.md).
+
 ## Site
 
 The public site is live at [https://zeusi.ai](https://zeusi.ai). It is deployed as static files from `site/`. See [`site/README.md`](site/README.md).
@@ -226,6 +230,7 @@ migrations/     Postgres schema, roles, row-level security and the wall, in orde
 skills/         The zeusi-startup agent skill (copy as-is into any client)
 docs/           MCP, hosting, roles, wall, embeddings and more
 site/           The static site served at zeusi.ai
+server.json     Official MCP Registry metadata for the hosted server
 scripts/        check, repo guards, git hooks and dev tools
 test/           Hermetic tests on PGlite: no network, no database
 config/         Example service file and sources config
