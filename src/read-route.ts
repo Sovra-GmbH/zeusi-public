@@ -15,11 +15,16 @@
 // text and parameters (moved, not rewritten; test/c7-off-golden.test.ts pins every statement). The sealed one
 // is src/sealed-read.ts. Everything after the row source (lock lifecycle resolution, startup rules, ranking,
 // conflicts, links, the serve wall and the secret guard on the served strings) is shared and unchanged.
-// the team and the stdio / --http servers never route: they have no readRoute and run sqlReadSource.
+// Sovra and the stdio / --http servers never route: they have no readRoute and run sqlReadSource.
+//
+// The sealed route may carry the process's local embedder (src/local-embed.ts; docs/plans/2026-12-04-local-semantic-
+// personal.md KTD11): its search is then hybrid or meaning-only over the vectors of the unlocked B1 copy. It never
+// carries an embeddings API client (personal deps keep `embeddings: () => null`).
 
 import type { AboutHit, AboutSection } from './about.ts';
 import { searchAbout } from './about.ts';
 import type { B1Cache, WrapProof } from './b1-cache.ts';
+import type { LocalEmbedder } from './local-embed.ts';
 import { queryCandidates, type CandidateRow } from './context-for-task.ts';
 import type { Db } from './db.ts';
 import { fetchDecisionLinks, LINK_COLS, sourceNoteJoin, type DecisionLinkItem } from './decision-links.ts';
@@ -58,7 +63,14 @@ export function readRouteFor(state: unknown): 'plain' | 'sealed' {
 /** The route of one request: plain, or sealed with this request's proof and the process cache. */
 export type ReadRoute =
   | { readonly kind: 'plain' }
-  | { readonly kind: 'sealed'; readonly proof: WrapProof; readonly cache: B1Cache };
+  | {
+    readonly kind: 'sealed'; readonly proof: WrapProof; readonly cache: B1Cache; readonly embed?: LocalEmbedder;
+    /** One line per diagnostic, a code and counts only, never text, a query or a vector (default: stderr). */
+    readonly log?: (line: string) => void;
+  };
+
+/** How much of the workspace meaning search covers (numbers only): passages, and those with a meaning index. */
+export interface SearchCoverage { passages: number; indexed: number }
 
 export const PLAIN_READ: ReadRoute = Object.freeze({ kind: 'plain' as const });
 
@@ -87,8 +99,8 @@ export interface ReadSource {
   emptiness(scope: string | null): Promise<Emptiness>;
   /** Does the workspace know its own person `me`? */
   knowsPerson(): Promise<boolean>;
-  /** zeusi_search chunk hits + decisions (the whole search, its own transaction). */
-  search(o: SearchOptions): Promise<SearchResult>;
+  /** zeusi_search chunk hits + decisions (the whole search, its own transaction); `coverage` on meaning search only. */
+  search(o: SearchOptions & { workspace: 'work' | 'personal' }): Promise<SearchResult & { coverage?: SearchCoverage }>;
   /** The built-in about entries matching the query. */
   about(query: string, limit: number, sections: readonly AboutSection[]): Promise<AboutHit[]>;
   /** zeusi_context_for_task candidates (src/context-for-task.ts queryCandidates). */

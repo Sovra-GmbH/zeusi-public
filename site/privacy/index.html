@@ -8,6 +8,8 @@
   <meta name="theme-color" content="#10141d">
   <meta name="color-scheme" content="dark">
   <link rel="icon" href="../favicon.svg" type="image/svg+xml">
+  <link rel="icon" href="../logo-512.png" type="image/png" sizes="512x512">
+  <link rel="apple-touch-icon" href="../logo-512.png">
   <link rel="stylesheet" href="../styles.css">
 </head>
 <body>
@@ -28,7 +30,7 @@
     <h2>Who runs Zeusi</h2>
     <p>This policy explains how Sovra GmbH uses and protects your personal data when you use Zeusi: this website (<code>zeusi.ai</code>) and the Zeusi server (<code>mcp.zeusi.dev</code>). Words such as &ldquo;personal data&rdquo; and &ldquo;controller&rdquo; mean what they mean in the FADP or the GDPR.</p>
     <p>Zeusi is run by Sovra GmbH, Cham, Switzerland. Sovra GmbH is the controller of your personal data under the Swiss Federal Act on Data Protection (FADP). Where the EU General Data Protection Regulation (GDPR) applies, Sovra GmbH is the controller under it too.</p>
-    <p><span class="todo">[Open question: is an EU representative under GDPR art. 27 needed?]</span></p>
+    <p>Sovra GmbH has no EU representative under GDPR article 27. Write to <a href="mailto:hello@sovra.ch">hello@sovra.ch</a>, or to the address in the imprint.</p>
     <p>Contact: <a href="mailto:hello@sovra.ch">hello@sovra.ch</a></p>
 
     <h2 id="imprint">Imprint</h2>
@@ -44,15 +46,15 @@
     <ul>
       <li><strong>From GitHub, when you sign in.</strong> Zeusi asks GitHub for <code>read:user</code> and <code>user:email</code>. It keeps your GitHub user id and your GitHub login. It reads your verified email addresses once, to check whether you belong to the operator&rsquo;s team, and does not store them. It does not keep your GitHub token.</li>
       <li><strong>Your assistant&rsquo;s access.</strong> For each assistant you connect: your GitHub user id and login, your workspace id, the name the assistant app gave itself, and hashes of its tokens. Access that has ended is removed from this file later.</li>
-      <li><strong>Your workspace.</strong> The notes, decisions and other items you add. Zeusi shows a preview first and keeps it for up to 30 minutes: the preview&rsquo;s filtered text is kept on the Zeusi server for that time. Nothing is saved until you say yes. A sync routine that you set up yourself writes without a preview; each sync batch is kept on the Zeusi server only while it runs.</li>
-      <li><strong>Sign-in records.</strong> One record per sign-in: the time, a request id, your GitHub user id, your GitHub login, your workspace id, the kind of sign-in and the result. No email address and no IP address.</li>
-      <li><strong>Write records.</strong> One line per import preview, import and sync: the time, a request id, your GitHub user id, your workspace id, a short hash of your access, what was done, the result and counts. Never the text, a title or a file path.</li>
+      <li><strong>Your workspace.</strong> The notes, decisions and other items you add. Zeusi shows a preview first and keeps it for up to 30 minutes: the preview&rsquo;s filtered text is kept on the Zeusi server for that time. When your assistant sends many notes in parts, the filtered text of the parts is kept on the Zeusi server for up to 24 hours until the preview is made, and that preview for up to 24 hours. Nothing is saved until you say yes. A sync routine that you set up yourself writes without a preview; each sync batch is kept on the Zeusi server only while it runs.</li>
+      <li><strong>Sign-in records.</strong> One record for each step of a sign-in (your GitHub sign-in or workspace pick, and your assistant's exchange of the one-time code), holding at most: the time, a request id, your GitHub user id, your GitHub login, your workspace id, the kind of sign-in and the result. No email address and no IP address. A refused step that names no account goes to the server log only.</li>
+      <li><strong>Write records.</strong> One line per upload of notes, import preview, import, sync and vault upsert: the time, a request id, your GitHub user id, your workspace id, a short hash of your access, what was done, the result and counts. Never the text, a title or a file path.</li>
       <li><strong>Request logs.</strong> One line per request: the time, a request id, an access id, a label for the kind of access, the tool, how long it took, counts, the status and the kind of error. Never your search words or the text of your items.</li>
       <li><strong>&ldquo;Did this answer it?&rdquo; feedback.</strong> The time, a query id, a keyed hash of the item&rsquo;s reference, and yes or no.</li>
     </ul>
     <p>The records below are created only when someone sets up or uses a workspace key on the sign-in page:</p>
     <ul>
-      <li><strong>Key-setup records.</strong> One line per key setup or unlock: the time (<code>ts</code>), a request id (<code>request_id</code>), your workspace id (<code>tenant_id</code>), what was done (<code>action</code>: <code>enroll</code>, <code>unlock_passkey</code> or <code>unlock_recovery</code>), the result (<code>outcome</code>) and a count (<code>count</code>: the recovery attempts for your workspace in the last hour, for <code>unlock_recovery</code> only). Counts only: no key, no code, no token, no IP address and no text.</li>
+      <li><strong>Key-setup records.</strong> One line per key setup or unlock, and one per passkey unlock that did not work in the browser (at most three per sign-in): the time (<code>ts</code>), a request id (<code>request_id</code>), your workspace id (<code>tenant_id</code>), what was done (<code>action</code>: <code>enroll</code>, <code>unlock_passkey</code> or <code>unlock_recovery</code>), the result (<code>outcome</code>), a count (<code>count</code>: the recovery attempts for your workspace in the last hour, for <code>unlock_recovery</code> only) and, for such a failed unlock and for a recovery-code unlock after it, why it did not work (<code>reason</code>: one of nine fixed names, such as <code>not_allowed</code> or <code>prf_missing</code>), how the passkey was reached (<code>attach</code>: <code>platform</code>, <code>cross-platform</code> or <code>unknown</code>) and its connection (<code>transport</code>: <code>internal</code>, <code>hybrid</code>, <code>usb</code>, <code>nfc</code>, <code>ble</code> or <code>unknown</code>). Fixed values and counts only: no key, no code, no token, no passkey id, no IP address and no text.</li>
       <li><strong>Recovery-attempt counter.</strong> For each workspace, and for each keyed hash of an IP address, the times of the recovery attempts in the last hour. It is used to allow 5 attempts per hour for each. An entry is dropped once its times are older than one hour, the next time an attempt is counted.</li>
       <li><strong>Your wrapped workspace key, in the database.</strong> One row per passkey and one recovery row (<code>key_wraps</code>): your workspace id, a wrap id, the kind (<code>passkey</code> or <code>recovery</code>), a key version, the wrapped key (<code>sealed_dek</code>) and the time it was made. A passkey row also holds the passkey&rsquo;s credential id and a salt, and can hold its public key and signature counter.</li>
       <li><strong>Your wrapped workspace key, beside your assistant&rsquo;s access.</strong> When a sign-in unlocks the workspace key, that assistant&rsquo;s access also holds the key wrapped under its current access token and under its current refresh token (<code>session_wraps</code>), with a key version. They are replaced when the tokens are renewed, and removed when the access is revoked or removed from the file.</li>
@@ -89,12 +91,12 @@
     <p>Sovra GmbH uses these service providers to run Zeusi:</p>
     <ul>
       <li><strong>GitHub</strong>: sign-in. GitHub is a US company.</li>
-      <li><strong>Fly.io</strong>: runs the Zeusi server in Frankfurt, Germany. Your assistant&rsquo;s access, the sign-in records, the write records, the feedback lines, previews (for up to 30 minutes) and the server&rsquo;s logs are kept there. When someone sets up or uses a workspace key, the key-setup records, the recovery-attempt counter and the wrapped keys beside your assistant&rsquo;s access are kept there too.</li>
+      <li><strong>Fly.io</strong>: runs the Zeusi server in Frankfurt, Germany. Your assistant&rsquo;s access, the sign-in records, the write records, the feedback lines, previews (for up to 30 minutes), notes sent in parts and their preview (up to 24 hours before the preview and up to 24 hours after it, 48 hours at most) and the server&rsquo;s logs are kept there. When someone sets up or uses a workspace key, the key-setup records, the recovery-attempt counter and the wrapped keys beside your assistant&rsquo;s access are kept there too.</li>
       <li><strong>Neon</strong>: the database, in Frankfurt (EU). Your workspace is stored there, with a list that links your GitHub user id to your workspace and, once a workspace key is set up, the wrapped key rows.</li>
       <li><strong>Vercel</strong>: serves this website and the film file.</li>
-      <li><strong>OpenAI</strong>: Zeusi&rsquo;s code uses OpenAI embeddings (<code>text-embedding-3-small</code>, through OpenAI&rsquo;s EU endpoint) only for the operator&rsquo;s own team workspace. No text from a personal workspace is sent to OpenAI. Search in a personal workspace works by words only.</li>
+      <li><strong>OpenAI</strong>: Zeusi&rsquo;s code uses OpenAI embeddings (<code>text-embedding-3-small</code>, through OpenAI&rsquo;s EU endpoint) only for the operator&rsquo;s own team workspace. No text from a personal workspace is sent to OpenAI. Search in a personal workspace works by words. When a workspace&rsquo;s notes are stored sealed with its workspace key, search also matches by meaning, with a small open model (<code>bge-small-en-v1.5</code>) that runs inside the Zeusi server; nothing is sent to another service for that.</li>
     </ul>
-    <p><span class="todo">[TODO: legal review: data processing agreements with each provider, and the legal basis for transfers outside Switzerland and the EU]</span></p>
+    <p>Sovra GmbH has not published the contracts with each provider on this page. Questions about those contracts, or about transfers outside Switzerland and the EU, can be sent to <a href="mailto:hello@sovra.ch">hello@sovra.ch</a>.</p>
 
     <h2>Data outside Switzerland and the EU</h2>
     <p>The Zeusi server and the database are in Frankfurt, Germany (EU). GitHub, which handles sign-in, is a US company, and so are some of the other service providers above.</p>
@@ -128,14 +130,14 @@
     <p>Sovra GmbH takes technical and organisational measures to protect your data against loss, change and access by others. The measures in place today are on the <a href="/security">Security</a> page. No way of sending or storing data over the internet is completely safe, so Sovra GmbH cannot promise absolute security.</p>
 
     <h2>How long data is kept</h2>
-    <p>No fixed retention period is set yet. Zeusi has no job that deletes workspaces or records on a schedule. <span class="todo">[TODO: retention periods for workspaces, sign-in records, write records, logs and feedback]</span></p>
+    <p>Workspaces, sign-in records, write records, logs and feedback are kept until you ask Sovra GmbH to delete them, or until Sovra GmbH deletes them when ending an account. Zeusi has no job that deletes workspaces or records on a schedule.</p>
     <p>The database keeps restore points for 6 hours.</p>
-    <p>Some things expire by design: the sign-in cookie after 10 minutes, a preview after 30 minutes, an access token after 1 hour and a refresh token after 30 days.</p>
+    <p>Some things expire by design: the sign-in cookie after 10 minutes, a preview after 30 minutes (notes sent in parts and their preview after 48 hours at most: up to 24 hours before the preview and up to 24 hours after it), an access token after 1 hour and a refresh token after 30 days.</p>
 
     <h2>Deleting your data</h2>
     <p>There is no self-serve delete button yet. To have your workspace deleted, write to <a href="mailto:hello@sovra.ch">hello@sovra.ch</a>. Sovra GmbH handles a deletion request within 30 days.</p>
-    <p>The operator has a tool that deletes a whole workspace: its items, its access and its database account. The tool also removes the wrapped key rows from the database and the wrapped keys beside the workspace&rsquo;s access. Some things can remain after that: the sign-in records, the write records, the key-setup records, the recovery-attempt counter (until its times are older than one hour and the next attempt is counted), the server&rsquo;s logs, the feedback file (unless it is removed by hand), the database&rsquo;s restore points (for 6 hours) and any snapshots of the Zeusi server&rsquo;s disk. <span class="todo">[TODO: how long Fly.io keeps snapshots of the Zeusi server&rsquo;s disk]</span></p>
-    <p>The operator&rsquo;s delete steps take a snapshot or branch of the database first. It holds a copy of the workspace until it is removed. <span class="todo">[TODO: when these snapshots and branches are removed]</span></p>
+    <p>The operator has a tool that deletes a whole workspace: its items, its access and its database account. The tool also removes the wrapped key rows from the database and the wrapped keys beside the workspace&rsquo;s access. When an assistant&rsquo;s access ends (it is revoked, or this tool removes it), the Zeusi server then drops that access&rsquo;s open previews and notes sent in parts, with their filtered text. Some things can remain after that: the sign-in records, the write records, the key-setup records, the recovery-attempt counter (until its times are older than one hour and the next attempt is counted), the server&rsquo;s logs, the feedback file (unless it is removed by hand), the database&rsquo;s restore points (for 6 hours) and any snapshots of the Zeusi server&rsquo;s disk. Fly.io takes daily snapshots of that disk and keeps them for 5 days (Fly&rsquo;s default period; the volume does not set a different one).</p>
+    <p>The operator&rsquo;s delete steps take a snapshot or branch of the database first. It holds a copy of the workspace until it is removed. The operator then removes that copy once the deletion is complete.</p>
     <p>You can stop using Zeusi at any time by removing the connector from your assistant. That does not delete your workspace.</p>
 
     <h2>Your rights</h2>
@@ -148,7 +150,7 @@
 
     <h2>Changes to this page</h2>
     <p>Sovra GmbH may update this policy. A change takes effect when it is posted on this page.</p>
-    <p>Sovra GmbH announces changes on this page. Last updated: 21 November 2026.</p>
+    <p>Sovra GmbH announces changes on this page. Last updated: 3 December 2026.</p>
 
     <h2>Contact</h2>
     <p>Questions about this policy: write to <a href="mailto:hello@sovra.ch">hello@sovra.ch</a>, or to Sovra GmbH, Sinserstrasse 65, 6330 Cham, Switzerland.</p>
@@ -159,6 +161,7 @@
       <a href="/privacy" aria-current="page">Privacy</a>
       <a href="/terms">Terms</a>
       <a href="/security">Security</a>
+      <a href="https://glama.ai/mcp/connectors/dev.zeusi.mcp/zeusi">Listed on Glama</a>
     </nav>
   </footer>
 </body>

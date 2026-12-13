@@ -13,7 +13,7 @@
 //                   subject, or zeusi_search with the file name in the id). Beyond REMAINDER_MAX
 //                   entries the rest is COUNTED in `unlisted` and said in rules_note (never silent).
 //
-// Ranking (stable): fact rules first (typed, explicit), then scope (team, product, clientco,
+// Ranking (stable): fact rules first (typed, explicit), then scope (work, product, client,
 // then any other scope alphabetically), then source_ts newest first; ties keep the input order
 // (newest note first, in-note lock order). The budget is an estimate: ceil(JSON chars / 4) per
 // served item. Text is whitespace-collapsed only, never cut: a text over COMPACT_TEXT_MAX_CHARS

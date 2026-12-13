@@ -1,10 +1,10 @@
 // U5 cross-tenant isolation (docs/plans/2026-11-18-open-signup-workspaces-plan.md R7-R10, AE3, AE4),
-// end to end over the hosted handler: the shared-schema rows carrying a unique marker (including a walled
+// end to end over the hosted handler: Sovra-like rows carrying a unique marker (including a walled
 // one) in schema zeusi, workspace A with rows of its own, workspace B empty. A token bound to B
-// calls every read tool, alias, prompt and resource with queries that match the team marker and
+// calls every read tool, alias, prompt and resource with queries that match the Sovra marker and
 // A's marker: no response holds either, every withheld count is 0 (no side channel), and nothing in
-// the request (headers, query string) can move it to another workspace. the team's static bearer
-// tokens and legacy grants keep reading the team exactly as before.
+// the request (headers, query string) can move it to another workspace. Sovra's static bearer
+// tokens and legacy grants keep reading Sovra exactly as before.
 // The database-level denials (search_path tricks, RPC, guessable ids by direct SQL) are in
 // test/tenants.test.ts; the DDL ACL proof in test/tenant-ddl.test.ts.
 import { test, before, after } from 'node:test';
@@ -20,7 +20,7 @@ import { OAuthStore } from '../src/mcp-oauth-store.ts';
 import {
   callTool, INIT, LIST, mcpPost, mintStatic, refresh, send, serviceHome, signIn, startTenantHosted, toolJson, type Resp, type TenantHarness,
 } from './helpers/hosted-tenants.ts';
-import { asOwner, plantInWorkspace, plantTeam, TEAM_DECISION_URI, TEAM_LOCK_URI, TEAM_MARKER, TEAM_NOTE_URI, tenantTestDb, WALLED } from './helpers/tenant-fixture.ts';
+import { asOwner, plantInWorkspace, plantWork, WORK_DECISION_URI, WORK_LOCK_URI, WORK_MARKER, WORK_NOTE_URI, tenantTestDb, WALLED } from './helpers/tenant-fixture.ts';
 
 const A_MARKER = 'wombatworkspacea';
 let db: Db;
@@ -33,12 +33,12 @@ let bRefresh: { clientId: string; refresh: string };
 let A: string;
 let B: string;
 
-/** Everything the team-only that must never reach a personal workspace. */
-const TEAM_LEAKS = [TEAM_MARKER, TEAM_NOTE_URI, TEAM_LOCK_URI, TEAM_DECISION_URI, 'the team secret plan', 'team-owner', 'launch pricing stays', WALLED];
+/** Everything Sovra-only that must never reach a personal workspace. */
+const WORK_LEAKS = [WORK_MARKER, WORK_NOTE_URI, WORK_LOCK_URI, WORK_DECISION_URI, 'Sovra secret plan', 'work-owner', 'launch pricing stays', WALLED];
 
 before(async () => {
   db = await tenantTestDb();
-  await plantTeam(db);
+  await plantWork(db);
   home = serviceHome();
   const read = await mintStatic('read');
   staticRead = read.token;
@@ -59,12 +59,12 @@ after(async () => {
   await db.close();
 });
 
-/** Every read surface of one connection, with queries that match the team marker and A's marker. */
+/** Every read surface of one connection, with queries that match the Sovra marker and A's marker. */
 async function everyRead(token: string, extra: Record<string, string> = {}): Promise<Resp[]> {
   const post = (body: unknown) => mcpPost(h.port, token, body, extra);
   const out: Resp[] = [];
   out.push(await post(INIT), await post(LIST));
-  for (const q of [TEAM_MARKER, A_MARKER, 'launch pricing', 'work', 'the team secret plan', `${TEAM_MARKER} ${A_MARKER}`]) {
+  for (const q of [WORK_MARKER, A_MARKER, 'launch pricing', 'work', 'Sovra secret plan', `${WORK_MARKER} ${A_MARKER}`]) {
     out.push(await post(callTool('zeusi_search', { query: q })));
     out.push(await post(callTool('search', { query: q, hybrid: false })));
     out.push(await post(callTool('zeusi_context_for_task', { task: `work on ${q} launch pricing friday` })));
@@ -73,7 +73,7 @@ async function everyRead(token: string, extra: Record<string, string> = {}): Pro
   for (const scope of [undefined, 'work', 'client']) {
     out.push(await post(callTool('zeusi_startup', {})));
     out.push(await post(callTool('zeusi_onboarding_status', scope ? { scope } : {})));
-    out.push(await post(callTool('zeusi_search', scope ? { query: TEAM_MARKER, scope } : { query: TEAM_MARKER })));
+    out.push(await post(callTool('zeusi_search', scope ? { query: WORK_MARKER, scope } : { query: WORK_MARKER })));
   }
   out.push(await post({ jsonrpc: '2.0', id: 9, method: 'resources/read', params: { uri: 'zeusi://about' } }));
   out.push(await post({ jsonrpc: '2.0', id: 10, method: 'prompts/get', params: { name: 'onboarding' } }));
@@ -86,34 +86,34 @@ function withheldCounts(rs: Resp[]): number[] {
   return rs.map((r) => toolJson(r).json?.['withheld']).filter((w): w is number => typeof w === 'number');
 }
 
-test('isolation (AE3): a token for workspace B never sees a team row or workspace A, through any tool, alias, prompt or resource; withheld is always 0', async () => {
+test('isolation (AE3): a token for workspace B never sees a Sovra row or workspace A, through any tool, alias, prompt or resource; withheld is always 0', async () => {
   const rs = await everyRead(tokB);
   for (const r of rs) {
     assert.equal(r.status, 200, r.body.slice(0, 200));
-    for (const leak of [...TEAM_LEAKS, A_MARKER]) assert.ok(!r.body.includes(leak), `B got ${leak}: ${r.body.slice(0, 300)}`);
+    for (const leak of [...WORK_LEAKS, A_MARKER]) assert.ok(!r.body.includes(leak), `B got ${leak}: ${r.body.slice(0, 300)}`);
   }
   const w = withheldCounts(rs);
   assert.equal(w.length, 30, 'every search, context and startup call answered (no tool error)');
   assert.ok(w.every((x) => x === 0), `withheld side channel: ${JSON.stringify(w)}`);
   const init = JSON.parse(rs[0]!.body) as { result: { instructions: string } };
-  assert.ok(!init.result.instructions.includes('the team\'s sourced memory'), 'personal instructions do not describe the team\'s memory');
+  assert.ok(!init.result.instructions.includes('Sovra\'s sourced memory'), 'personal instructions do not describe Sovra\'s memory');
   assert.match(init.result.instructions, /personal workspace/);
   const tools = (JSON.parse(rs[1]!.body) as { result: { tools: Array<{ name: string }> } }).result.tools.map((t) => t.name);
   assert.ok(!tools.includes('zeusi_log_decision') && !tools.includes('log_decision'));
   const onboarding = rs.map(toolJson).find((t) => t.json?.['workspace'] === 'personal')!;
   assert.equal(onboarding.json!['empty'], true);
-  assert.ok(!JSON.stringify(onboarding.json).includes('--scope team'), 'does not advertise a legacy team scope flag');
+  assert.ok(!JSON.stringify(onboarding.json).includes('--scope work'), 'no Sovra import commands');
   const startup = rs.map(toolJson).find((t) => Array.isArray(t.json?.['rules']))!;
   assert.deepEqual([startup.json!['rules'], startup.json!['focus'], startup.json!['decisions']], [[], [], []]);
-  assert.equal((startup.json!['rules_total'] as { total: number }).total, 0, 'no the team rule is counted for B');
+  assert.equal((startup.json!['rules_total'] as { total: number }).total, 0, 'no Sovra rule is counted for B');
 });
 
-test('isolation: a token for workspace A sees its own rows only; never the team, never B', async () => {
+test('isolation: a token for workspace A sees its own rows only; never Sovra, never B', async () => {
   const r = toolJson(await mcpPost(h.port, tokA, callTool('zeusi_search', { query: A_MARKER })));
   assert.equal(r.isError, false, r.text);
   const hits = r.json!['hits'] as Array<{ text: string; source_uri: string }>;
   assert.deepEqual(hits.map((x) => x.source_uri).sort(), [`test:${A_MARKER}#c0`]);
-  for (const resp of await everyRead(tokA)) for (const leak of TEAM_LEAKS) assert.ok(!resp.body.includes(leak), `A got ${leak}`);
+  for (const resp of await everyRead(tokA)) for (const leak of WORK_LEAKS) assert.ok(!resp.body.includes(leak), `A got ${leak}`);
   const b = toolJson(await mcpPost(h.port, tokB, callTool('zeusi_search', { query: A_MARKER })));
   assert.deepEqual(b.json!['hits'], []);
 });
@@ -122,50 +122,50 @@ test('isolation: request headers, query strings and tool arguments cannot choose
   for (const extra of [{ 'x-zeusi-tenant': 'zeusi' }, { 'x-zeusi-tenant': 'work' }, { 'x-tenant': A }, { 'x-zeusi-workspace': A }, { 'fly-client-ip': '127.0.0.1' }]) {
     for (const r of await everyRead(tokB, extra)) {
       assert.equal(r.status, 200, JSON.stringify(extra));
-      for (const leak of [...TEAM_LEAKS, A_MARKER]) assert.ok(!r.body.includes(leak), `${JSON.stringify(extra)}: ${leak}`);
+      for (const leak of [...WORK_LEAKS, A_MARKER]) assert.ok(!r.body.includes(leak), `${JSON.stringify(extra)}: ${leak}`);
     }
   }
-  for (const qs of ['?tenant=team', `?tenant=${A}`, '?workspace=zeusi']) {
+  for (const qs of ['?tenant=work', `?tenant=${A}`, '?workspace=zeusi']) {
     const rq = await send(h.port, {
-      method: 'POST', path: `/mcp${qs}`, body: JSON.stringify(callTool('zeusi_search', { query: TEAM_MARKER })),
+      method: 'POST', path: `/mcp${qs}`, body: JSON.stringify(callTool('zeusi_search', { query: WORK_MARKER })),
       headers: { 'content-type': 'application/json', accept: 'application/json, text/event-stream', authorization: `Bearer ${tokB}` },
     });
     assert.equal(rq.status, 200, qs);
-    assert.ok(!rq.body.includes(TEAM_MARKER), qs);
+    assert.ok(!rq.body.includes(WORK_MARKER), qs);
     assert.deepEqual(toolJson(rq).json!['hits'], [], qs);
   }
   // An unknown argument (e.g. a tenant or schema) is refused by the strict input schema, never echoed.
-  const bad = toolJson(await mcpPost(h.port, tokB, callTool('zeusi_search', { query: TEAM_MARKER, tenant: 'work', schema: 'zeusi' })));
+  const bad = toolJson(await mcpPost(h.port, tokB, callTool('zeusi_search', { query: WORK_MARKER, tenant: 'work', schema: 'zeusi' })));
   assert.equal(bad.isError, true);
-  assert.ok(!bad.text.includes(TEAM_MARKER));
+  assert.ok(!bad.text.includes(WORK_MARKER));
 });
 
-test('isolation: zeusi_search_feedback cannot reach another workspace\'s query or a team uri; personal feedback goes to that workspace\'s own ledger', async () => {
+test('isolation: zeusi_search_feedback cannot reach another workspace\'s query or a Sovra uri; personal feedback goes to that workspace\'s own ledger', async () => {
   const a = toolJson(await mcpPost(h.port, tokA, callTool('zeusi_search', { query: A_MARKER })));
   const qa = a.json!['query_id'] as string;
   const cross = toolJson(await mcpPost(h.port, tokB, callTool('zeusi_search_feedback', { query_id: qa, source_uri: `test:${A_MARKER}#c0`, useful: true })));
   assert.equal(cross.isError, true);
   assert.match(cross.text, /unknown query_id/);
-  const b = toolJson(await mcpPost(h.port, tokB, callTool('zeusi_search', { query: TEAM_MARKER })));
-  const sov = toolJson(await mcpPost(h.port, tokB, callTool('zeusi_search_feedback', { query_id: b.json!['query_id'] as string, source_uri: `${TEAM_NOTE_URI}#c0`, useful: true })));
+  const b = toolJson(await mcpPost(h.port, tokB, callTool('zeusi_search', { query: WORK_MARKER })));
+  const sov = toolJson(await mcpPost(h.port, tokB, callTool('zeusi_search_feedback', { query_id: b.json!['query_id'] as string, source_uri: `${WORK_NOTE_URI}#c0`, useful: true })));
   assert.equal(sov.isError, true);
   assert.match(sov.text, /not a hit of that query/);
   const ok = toolJson(await mcpPost(h.port, tokA, callTool('zeusi_search_feedback', { query_id: qa, source_uri: `test:${A_MARKER}#c0`, useful: true })));
   assert.equal(ok.isError, false, ok.text);
-  const teamLedger = join(home, '.zeusi', 'search-feedback.jsonl');
-  const mine = workspaceFeedbackPath(teamLedger, A);
+  const workLedger = join(home, '.zeusi', 'search-feedback.jsonl');
+  const mine = workspaceFeedbackPath(workLedger, A);
   assert.match(readFileSync(mine, 'utf8'), new RegExp(qa));
-  let teamText = '';
-  try { teamText = readFileSync(teamLedger, 'utf8'); } catch { /* never written */ }
-  assert.ok(!teamText.includes(qa), 'not in the team ledger');
-  assert.throws(() => workspaceFeedbackPath(teamLedger, '../../etc'), /not a workspace id/);
+  let workText = '';
+  try { workText = readFileSync(workLedger, 'utf8'); } catch { /* never written */ }
+  assert.ok(!workText.includes(qa), 'not in the Sovra ledger');
+  assert.throws(() => workspaceFeedbackPath(workLedger, '../../etc'), /not a workspace id/);
 });
 
 test('isolation: a refreshed token keeps its workspace (a token cannot switch workspace by refreshing)', async () => {
   const r = await refresh(h, bRefresh.clientId, bRefresh.refresh);
   bRefresh = { clientId: bRefresh.clientId, refresh: r.refresh };
   tokB = r.access; // the old access token is rotated away
-  for (const q of [TEAM_MARKER, A_MARKER]) {
+  for (const q of [WORK_MARKER, A_MARKER]) {
     const t = toolJson(await mcpPost(h.port, r.access, callTool('zeusi_search', { query: q })));
     assert.equal(t.isError, false, t.text);
     assert.deepEqual(t.json!['hits'], []);
@@ -200,7 +200,7 @@ test('isolation (R10): a grant bound to an unknown or disabled workspace gets 40
   }
   await asOwner(db, () => db.query(`UPDATE zeusi_tenants.tenants SET status = 'disabled' WHERE tenant_id = $1`, [B]));
   try {
-    const r = await mcpPost(h.port, tokB, callTool('zeusi_search', { query: TEAM_MARKER }));
+    const r = await mcpPost(h.port, tokB, callTool('zeusi_search', { query: WORK_MARKER }));
     assert.equal(r.status, 403);
     assert.equal(r.body, '{"error":"forbidden"}');
   } finally {
@@ -218,7 +218,7 @@ test('isolation (R10): a grant bound to an unknown or disabled workspace gets 40
   } finally {
     await out.close();
   }
-  // No router at all: a personal grant is refused (fail closed); a team token still works.
+  // No router at all: a personal grant is refused (fail closed); a Sovra token still works.
   const read = await mintStatic('read');
   const none = await startTenantHosted({ db, home, tenants: 'off', tokensRows: [read.row] });
   try {
@@ -245,34 +245,34 @@ test('isolation: a personal principal that is not class read is refused (403), w
   }
 });
 
-test('isolation (AE4, R9): a static bearer token and a legacy grant (no tenant field) still read the team exactly as before', async () => {
-  const s = toolJson(await mcpPost(h.port, staticRead, callTool('zeusi_search', { query: TEAM_MARKER })));
+test('isolation (AE4, R9): a static bearer token and a legacy grant (no tenant field) still read Sovra exactly as before', async () => {
+  const s = toolJson(await mcpPost(h.port, staticRead, callTool('zeusi_search', { query: WORK_MARKER })));
   assert.equal(s.isError, false, s.text);
-  assert.ok((s.json!['hits'] as Array<{ source_uri: string }>).some((x) => x.source_uri === `${TEAM_NOTE_URI}#c0`));
-  assert.equal(s.json!['withheld'], 1, 'the walled the team chunk is withheld for a team reader, as before');
+  assert.ok((s.json!['hits'] as Array<{ source_uri: string }>).some((x) => x.source_uri === `${WORK_NOTE_URI}#c0`));
+  assert.equal(s.json!['withheld'], 1, 'the walled Sovra chunk is withheld for a Sovra reader, as before');
   const init = JSON.parse((await mcpPost(h.port, staticRead, INIT)).body) as { result: { instructions: string } };
-  assert.match(init.result.instructions, /Zeusi is the team's sourced memory/);
+  assert.match(init.result.instructions, /Zeusi is Sovra's sourced memory/);
   // A grant written before open sign-up: drop the field from the file, reload the store.
-  const legacy = await signIn(h, 'gh-login');
+  const legacy = await signIn(h, 'gh-login', undefined, 'work');
   const path = (h.store as unknown as { o: { path: string } }).o.path;
   const doc = JSON.parse(readFileSync(path, 'utf8')) as { grants: Array<Record<string, unknown>> };
   for (const g of doc.grants) if (g['login'] === 'OperatorOwner') delete g['tenant'];
   writeFileSync(path, JSON.stringify(doc));
   chmodSync(path, 0o600);
   assert.equal(new OAuthStore({ hashKey: 's'.repeat(48), path }).list().grants.find((g) => g.login === 'OperatorOwner')!.tenant, 'work');
-  const l = toolJson(await mcpPost(h.port, legacy.access, callTool('zeusi_search', { query: TEAM_MARKER })));
+  const l = toolJson(await mcpPost(h.port, legacy.access, callTool('zeusi_search', { query: WORK_MARKER })));
   assert.equal(l.isError, false, l.text);
-  assert.ok((l.json!['hits'] as Array<{ source_uri: string }>).some((x) => x.source_uri === `${TEAM_NOTE_URI}#c0`));
+  assert.ok((l.json!['hits'] as Array<{ source_uri: string }>).some((x) => x.source_uri === `${WORK_NOTE_URI}#c0`));
 });
 
 test('isolation: request log lines for personal requests carry only the existing fields; no workspace id, marker or token', async () => {
   const n0 = h.logs.length;
-  await mcpPost(h.port, tokB, callTool('zeusi_search', { query: TEAM_MARKER }));
+  await mcpPost(h.port, tokB, callTool('zeusi_search', { query: WORK_MARKER }));
   await mcpPost(h.port, tokA, callTool('zeusi_search', { query: A_MARKER }));
   const lines = h.logs.slice(n0);
   assert.equal(lines.length, 2);
   for (const line of lines) {
     assert.deepEqual(Object.keys(JSON.parse(line) as object), [...LOG_FIELDS]);
-    for (const bad of [A, B, TEAM_MARKER, A_MARKER, tokA, tokB]) assert.ok(!line.includes(bad), 'log leaks');
+    for (const bad of [A, B, WORK_MARKER, A_MARKER, tokA, tokB]) assert.ok(!line.includes(bad), 'log leaks');
   }
 });

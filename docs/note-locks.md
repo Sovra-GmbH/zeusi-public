@@ -8,7 +8,7 @@ Rules come from locks in notes (standing folders); the structured facts table is
 
 - **Rules.** Every `locks:` item of an active note in a standing folder (`Work/ops/`, `Work/handbook/`), or one its note marks standing with `standing_locks:` (see "Standing marker"), that is **current** (not superseded, not expired), plus any `facts_current` row of kind `rule`. There is one definition, shared by `zeusi_startup` and `zeusi_onboarding_status` (`RULES_DEFINITION` in `src/onboarding.ts`).
 - **Facts (`zeusi.facts`).** These are written only by typed imports: `zeusi import` / `zeusi onboard` of entries with an explicit header (`Type: rule|focus`), `ingest hq-sync` of headed HQ entries (Fix PR B), and the manual `zeusi fact add`. The vault importer writes no facts. A table that is empty in prod is expected until one of these runs.
-- **Focus (`facts_current` kind `state`).** Focus comes only from `Type: focus` entries. The HQ routine change that exports the typed Focus block, and the ingest schedule for it, are both still waiting for the owner's GO (`docs/hq-sync.md`). Until then focus is empty, and `focus_message` says so and says where focus would come from. It never claims there is no focus.
+- **Focus (`facts_current` kind `state`).** Focus comes only from `Type: focus` entries. The HQ routine change that exports the typed Focus block, and the ingest schedule for it, are both still waiting for the owner's GO (`docs/zeus-hq-sync.md`). Until then focus is empty, and `focus_message` says so and says where focus would come from. It never claims there is no focus.
 
 ## What each tool reports
 
@@ -61,7 +61,7 @@ All keys are flat and parser-friendly: a YAML list, or a single string where not
 
 ```
 supersedes:
-  - "[[2026-10-29-workstation-alpha-assistant-3-weekly-notes]] lock 2"
+  - "[[2026-10-29-iMac-Linux-desk-Claude-acct3-and-stop-rule-locks]] lock 2"
   - "[[Work/handbook/old-note]]"
   - "1: [[2026-09-01-other-note]] lock 3"
 ```

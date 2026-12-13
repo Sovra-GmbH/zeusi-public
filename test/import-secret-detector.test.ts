@@ -188,7 +188,7 @@ test('structured (#23): a headed entry that reaches the parser with a key or a [
   assert.equal(recordSecretSignal({ ...rec, appliesTo: ['deploy'] }), false);
   const queries: string[] = [];
   const spy: Db = { label: 'spy', query: async (sql: string) => { queries.push(sql); return { rows: [], rowCount: 0 } as never; }, exec: async () => {}, close: async () => {} } as unknown as Db;
-  const w = await writeStructured(spy, [{ record: rec, project: 'team' }], { scope: 'work', sourceKind: 'manual', uriPrefix: 'import:', runId: 1, wall: seedWall() });
+  const w = await writeStructured(spy, [{ record: rec, project: 'work' }], { scope: 'work', sourceKind: 'manual', uriPrefix: 'import:', runId: 1, wall: seedWall() });
   assert.equal(w.secret_withheld, 1);
   assert.equal(w.decisions_inserted, 0);
   assert.deepEqual(queries, [], 'no query carried the record');
@@ -257,8 +257,8 @@ test('review M1 + L1: a git input whose folder name or remote matches a hard wal
   await assert.rejects(run(mk('agent-config-backup'), []), /refused by the wall/);
   await assert.rejects(run(mk('innocent-name'), ['git@github.com:example-org/agent-config-backup-2.git']), /refused by the wall/);
   await assert.rejects(run(mk('plain'), [`https://github.com/Some-Org/${['plan', 'kiva'].join('')}-notes.git`]), /refused by the wall/);
-  // ClientCo repos are admitted since wall 0010 (only the walled person and agent config backups stay out).
-  (await run(mk('clientco-engine'), [])).cleanup();
+  // CLIENT repos are admitted since wall 0010 (only the walled person and agent config backups stay out).
+  (await run(mk('client-engine'), [])).cleanup();
   const ok = await run(mk('tooling'), ['https://github.com/Synthetic-Org/tooling.git']);
   ok.cleanup();
   const sub = join(dir, 'm1', 'tooling', 'sub');

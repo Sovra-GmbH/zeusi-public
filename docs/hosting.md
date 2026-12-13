@@ -131,6 +131,12 @@ Your memory is encrypted. Only you hold the key. It is not hidden from the peopl
 
 Your workspace is not end-to-end encrypted.
 
+## Uploads
+
+A personal workspace with write access can send many notes, folders kept, in several `zeusi_import_upload` calls and then preview and commit them once (`src/workspace-write.ts`, `src/import-upload.ts`). Between calls the server keeps only the filtered runs of the notes received so far, under `--workspace-import-dir`; the raw bundle text is never kept between calls. An upload lasts 24 hours, and the preview made from it lasts 24 hours more, so for notes sent in parts, up to 24 hours before the preview and up to 24 hours after it, 48 hours at most. A restart drops an open upload and its preview.
+
+Uploads need no new secret, environment variable or migration. Deploy the site's privacy page together with the server (it states how long notes sent in parts are kept: up to 24 hours before the preview and up to 24 hours after it, 48 hours at most).
+
 ## Rollback
 
 Scale the machine to 0 (`fly scale count 0`) or destroy the app, remove the DNS record, and revoke the tokens. Hosting adds **no migration**; rollback never touches the database. With `ZEUSI_MCP_WRITE_SERVICE` unset the server is read-only. stdio MCP on local machines keeps working unchanged.

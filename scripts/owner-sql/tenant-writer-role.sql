@@ -43,7 +43,7 @@ ALTER ROLE zeusi_tenant_wr SET statement_timeout = '30s';
 ALTER ROLE zeusi_tenant_wr SET idle_in_transaction_session_timeout = '30s';
 ALTER ROLE zeusi_tenant_wr SET default_transaction_read_only = off;
 
--- Belt and braces: nothing on the zeusi schema, whatever PUBLIC or an earlier grant gave.
+-- Belt and braces: nothing on the Sovra schema, whatever PUBLIC or an earlier grant gave.
 REVOKE ALL ON SCHEMA zeusi FROM zeusi_tenant_wr;
 REVOKE ALL ON ALL TABLES IN SCHEMA zeusi FROM zeusi_tenant_wr;
 REVOKE ALL ON ALL SEQUENCES IN SCHEMA zeusi FROM zeusi_tenant_wr;
@@ -53,7 +53,7 @@ REVOKE ALL ON ALL FUNCTIONS IN SCHEMA zeusi FROM zeusi_tenant_wr;
 --   SELECT rolname, rolcanlogin, rolinherit, rolsuper, rolcreaterole, rolcreatedb, rolbypassrls, rolconnlimit
 --     FROM pg_roles WHERE rolname = 'zeusi_tenant_wr';
 --       -> zeusi_tenant_wr | t | f | f | f | f | f | 4
---   SELECT has_schema_privilege('zeusi_tenant_wr', 'zeusi', 'USAGE') AS team,
+--   SELECT has_schema_privilege('zeusi_tenant_wr', 'zeusi', 'USAGE') AS work,
 --          has_schema_privilege('zeusi_tenant_wr', 'zeusi_tenants', 'USAGE') AS catalog;
 --       -> f | f
 --   SELECT count(*) FROM pg_auth_members m JOIN pg_roles r ON r.oid = m.roleid JOIN pg_roles u ON u.oid = m.member

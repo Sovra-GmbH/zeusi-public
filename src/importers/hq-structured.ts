@@ -4,7 +4,7 @@
 // (src/importers/structured.ts). No second copy of the header grammar lives here.
 //
 // Order (unchanged gates first): the routine's output went through `zeusi export-filter`
-// (secret / credential scrub, the Plankiva exclusion, quarantine); importVault with
+// (secret / credential scrub, the Plankiva / Plaankiva exclusion, quarantine); importVault with
 // HQ_PROFILE then admitted the note (path gate, content wall, zeusi_90_wall trigger). Only an
 // ADMITTED note is read here:
 //   * dry run: the importer's in-memory 'admitted' observations (no database, zero writes);

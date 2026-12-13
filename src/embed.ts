@@ -224,7 +224,7 @@ interface PendingRow {
 
 /** The refusal for a personal-workspace target (security bootstrap §7 item 11). Safe text, no value. */
 export const EMBED_WORKSPACE_REFUSED =
-  'embed refused: the target is a personal workspace (a zt_* schema or role, or a workspace login). Personal workspaces are never embedded. Nothing read or sent.';
+  'embed refused: the target is a personal workspace (a zt_* schema or role, or a workspace login). Personal workspaces are never sent to the embeddings API. Nothing read or sent.';
 
 /** A login / role / service name that belongs to the personal workspaces (zt_* or a workspace login). */
 export function workspaceEmbedName(name: string): boolean {
@@ -234,11 +234,11 @@ export function workspaceEmbedName(name: string): boolean {
 
 /**
  * Step 0 of every embed run (docs/plans/2026-11-18-c2-log-disk-hygiene.md KTD7): the chunks this
- * session would read must be the team's `zeusi.chunks`, read as a non-workspace role. A workspace session
+ * session would read must be Sovra's `zeusi.chunks`, read as a non-workspace role. A workspace session
  * (src/tenants.ts schemaTranslatingDb rewrites `zeusi.` to its `zt_*` schema) or a workspace login is
  * refused, as is any failure of the probe. Nothing else is read before this passes.
  */
-export async function assertTeamEmbedTarget(db: Db): Promise<void> {
+export async function assertWorkEmbedTarget(db: Db): Promise<void> {
   let r: { nsp: string; su: string; cu: string } | undefined;
   try {
     r = (await db.query<{ nsp: string; su: string; cu: string }>(
@@ -268,7 +268,7 @@ export async function runEmbed(opts: EmbedOptions): Promise<EmbedRunResult> {
   };
 
   // 0. never a personal workspace (§7 item 11): before anything is read
-  await assertTeamEmbedTarget(db);
+  await assertWorkEmbedTarget(db);
 
   // 1. never as the owner
   const priv = (await db.query<{ su: boolean; owner_like: boolean }>(
@@ -279,7 +279,7 @@ export async function runEmbed(opts: EmbedOptions): Promise<EmbedRunResult> {
 
   // 2a. the same wall readiness as real ingest (0006-0011 + seed rules): wall_audit()
   //     only checks rows against the rules IN the database, so an older wall (e.g.
-  //     0009, blind to "Plankiva") would audit clean and let that text leave the box.
+  //     0009, blind to "Plaankiva") would audit clean and let that text leave the box.
   const ready = await wallReadiness(db);
   if (ready.problems.length) {
     throw new EmbedRefused(`embed refused (nothing read or sent; apply the wall migrations first):\n  - ${ready.problems.join('\n  - ')}`);

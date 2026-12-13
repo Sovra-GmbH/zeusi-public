@@ -1,7 +1,7 @@
 // C4 end to end (docs/plans/2026-11-18-c4-enroll.md): the consent page with ZEUSI_WORKSPACE_ENCRYPTION=enroll
 // (enroll -> recovery code once -> continue -> /token -> refresh -> unlock by passkey and by recovery code ->
 // revoke) on an ephemeral 127.0.0.1 port through the real hosted handler, PGlite catalog, fake GitHub, temp
-// dirs. Covers §7 items 3, 8, 9 (end to end), 12, flag off unchanged, the team refused.
+// dirs. Covers §7 items 3, 8, 9 (end to end), 12, flag off unchanged, Sovra refused (a Sovra member's team pick gets no keys).
 // The browser is emulated: a fake authenticator derives the PRF output as HMAC(test secret, credential, salt).
 // Every DEK, PRF output, recovery code and token below is a TEST value. No live service is contacted.
 import { test, before, after } from 'node:test';
@@ -42,12 +42,18 @@ const PRE_C4_PATHS = [
   '/.well-known/oauth-protected-resource', '/.well-known/oauth-protected-resource/mcp', '/.well-known/oauth-authorization-server',
   '/authorize', '/token', '/register', '/revoke', '/oauth/github/callback', '/oauth/consent',
 ];
+/**
+ * The one route added since (docs/plans/2026-12-04-unlock-failure-diagnostics.md): the unlock page's failure report. It takes
+ * no PRF output, recovery code or credential (any field but txn, csrf, reason, attach, transport is refused) and asks the
+ * catalog nothing (test/unlock-report.test.ts), so it is no guess endpoint either.
+ */
+const OAUTH_PATHS_NOW = [...PRE_C4_PATHS, '/oauth/unlock-report'];
 
 const IDS: Record<string, GithubIdentity> = {
   'gh-p1': { id: 9101, login: 'person-one', verifiedEmails: ['p1@example.com'] },
   'gh-p2': { id: 9102, login: 'person-two', verifiedEmails: ['p2@example.com'] },
   'gh-p3': { id: 9103, login: 'person-three', verifiedEmails: [] },
-  'gh-operator': { id: 9104, login: 'operator-bot', verifiedEmails: ['operator@example.com'] },
+  'gh-work': { id: 9104, login: 'work-bot', verifiedEmails: ['operator@example.com'] },
   'gh-born': { id: 9105, login: 'person-born', verifiedEmails: [] },
 };
 const github: GithubApi = {
@@ -185,22 +191,30 @@ async function exchange(h: H, clientId: string, code: string): Promise<{ access:
   return { access: j.access_token, refresh: j.refresh_token };
 }
 
-/** §7 item 12 checker: one hash-pinned inline script, no request-capable source, none of `forbidden` in the page. */
+/**
+ * §7 item 12 checker: one hash-pinned inline script, no request-capable source but its own origin for the one
+ * unlock-failure report (connect-src 'self', docs/plans/2026-12-04-unlock-failure-diagnostics.md), none of `forbidden`
+ * in the page.
+ */
 function assertHardened(html: string, csp: string | undefined, forbidden: readonly string[]): void {
   assert.ok(typeof csp === 'string' && csp.length > 0, 'a CSP header is sent');
   const dirs = new Map(csp.split(';').map((d) => d.trim()).filter(Boolean).map((d) => [d.split(' ')[0]!, d.split(' ').slice(1)] as const));
   assert.deepEqual(dirs.get('default-src'), ["'none'"]);
   assert.deepEqual(dirs.get('frame-ancestors'), ["'none'"]);
   assert.deepEqual(dirs.get('base-uri'), ["'none'"]);
-  for (const d of ['connect-src', 'img-src', 'font-src', 'frame-src', 'media-src', 'object-src', 'worker-src']) assert.equal(dirs.get(d), undefined, `${d} stays at default-src 'none'`);
+  assert.deepEqual(dirs.get('connect-src'), ["'self'"], 'connect-src: this origin only, for the unlock-failure report');
+  for (const d of ['img-src', 'font-src', 'frame-src', 'media-src', 'object-src', 'worker-src']) assert.equal(dirs.get(d), undefined, `${d} stays at default-src 'none'`);
   const scripts = [...html.matchAll(/<script\b([^>]*)>([\s\S]*?)<\/script>/g)];
   assert.equal(scripts.length, 1, 'exactly one script');
   assert.equal(scripts[0]![1]!.trim(), '', 'inline, no src or other attribute');
   const body = scripts[0]![2]!;
   assert.deepEqual(dirs.get('script-src'), [`'sha256-${createHash('sha256').update(body, 'utf8').digest('base64')}'`], 'script-src pins exactly this script');
-  for (const bad of ['fetch(', 'XMLHttpRequest', 'sendBeacon', 'WebSocket', 'EventSource', 'import(', 'http:', 'https:', 'eval(', 'Function(', 'innerHTML', 'document.write']) {
+  for (const bad of ['XMLHttpRequest', 'sendBeacon', 'WebSocket', 'EventSource', 'import(', 'http:', 'https:', 'eval(', 'Function(', 'innerHTML', 'document.write', '.message']) {
     assert.ok(!body.includes(bad), `script has no ${bad}`);
   }
+  // Its one request: the unlock-failure report, to a fixed same-origin path.
+  assert.deepEqual(body.match(/fetch\(/g), ['fetch('], 'exactly one fetch call');
+  assert.ok(body.includes('fetch("/oauth/unlock-report", '), 'the one fetch goes to the report path');
   assert.doesNotMatch(html, /<(link|img|iframe|object|embed|audio|video|source)\b/i);
   assert.doesNotMatch(html, /\s(src|href)=/i);
   assert.doesNotMatch(html, /https?:\/\//i, 'no absolute URL in the page');
@@ -256,16 +270,23 @@ test('C4 flag off: the consent page is the pre-C4 page (no script, same CSP); no
     assert.ok(m.log && m.log.includes('ZEUSI_WORKSPACE_ENCRYPTION') && !m.log.includes(v), 'names the variable, never the value');
   }
   assert.doesNotMatch(readFileSync('fly.toml', 'utf8'), /ZEUSI_WORKSPACE_ENCRYPTION/, 'production config does not enable it');
-  assert.deepEqual([...OAUTH_PATHS], PRE_C4_PATHS, 'C4 adds no route (no recovery or passkey guess endpoint)');
+  assert.deepEqual([...OAUTH_PATHS], OAUTH_PATHS_NOW, 'C4 adds no route (no recovery or passkey guess endpoint); only the unlock-failure report since');
 });
 
-test('C4 flag on, operator member: no passkey block, no script, no catalog call (team is refused)', async () => {
+test('C4 flag on, Sovra member: no passkey block, no script, no catalog call (work is refused); the team pick issues a code with no session key', async () => {
   const h = await hosted({ keys: true });
   try {
-    const { consent } = await toConsent(h, await client(h), 'gh-operator');
+    const c = await client(h);
+    const { consent, cookie, ip } = await toConsent(h, c, 'gh-work');
     assert.equal(consent.status, 200);
     assert.equal(consent.headers['content-security-policy'], OLD_CSP('https://claude.ai'));
     assert.doesNotMatch(consent.body, /<script|zeusi-keys/);
+    assert.deepEqual(h.calls, { view: 0, wraps: 0, enroll: 0 });
+    // docs/plans/2026-11-22-oauth-workspace-chooser.md KTD4: the team pick asks the catalog nothing and binds no key.
+    const r = await post(h, cookie, ip, { txn: hidden(consent.body, 'txn'), csrf: hidden(consent.body, 'csrf'), decision: 'approve', workspace: 'work' });
+    assert.equal(r.status, 302);
+    const tok = await exchange(h, c, loc(r).searchParams.get('code')!);
+    assert.equal(openSessionDek(h.store, tok.access), null, 'no session key on a work grant');
     assert.deepEqual(h.calls, { view: 0, wraps: 0, enroll: 0 });
   } finally {
     await h.close();
@@ -375,7 +396,10 @@ test('C4 flag on: enroll -> recovery code once -> continue -> /token -> refresh 
     assert.deepEqual(lines.map((l) => [l.action, l.outcome, l.count]), [
       ['enroll', 'ok', null], ['unlock_passkey', 'ok', null], ['unlock_passkey', 'failed', null], ['unlock_recovery', 'ok', 1],
     ]);
-    for (const l of lines) assert.deepEqual(Object.keys(l), ['ts', 'request_id', 'tenant_id', 'action', 'outcome', 'count']);
+    for (const l of lines) assert.deepEqual(Object.keys(l), ['ts', 'request_id', 'tenant_id', 'action', 'outcome', 'count', 'reason', 'attach', 'transport']);
+    // No passkey failure was reported by the browser in this flow: no hint anywhere, and no reason except the gate the SERVER
+    // named on its own refusal (the wrong PRF output of the failed unlock, `unwrap`); the recovery submit's fields were empty.
+    for (const l of lines) assert.deepEqual([l.reason, l.attach, l.transport], l.outcome === 'failed' ? ['unwrap', null, null] : [null, null, null]);
   } finally {
     process.stderr.write = realWrite;
     await h.close();
@@ -472,8 +496,9 @@ test('C4 §7 item 8: the sixth recovery attempt in the hour is 429 + a count-onl
     const t = await toConsent(h2, c2, 'gh-p2', '192.0.2.200');
     const r = await post(h2, t.cookie, t.ip, { txn: hidden(t.consent.body, 'txn', 'zeusi-recover'), csrf: hidden(t.consent.body, 'csrf', 'zeusi-recover'), enc: 'recover', decision: 'approve', recovery: code });
     assert.equal(r.status, 429, 'persisted: the restart did not reset the count');
-    // The passkey path has no server-side counter to guess against, and no route but this single-use POST takes a PRF.
-    assert.deepEqual([...OAUTH_PATHS], PRE_C4_PATHS);
+    // The passkey path has no server-side counter to guess against, and no route but this single-use POST takes a PRF
+    // (the unlock-failure report refuses every field but its five fixed ones).
+    assert.deepEqual([...OAUTH_PATHS], OAUTH_PATHS_NOW);
   } finally {
     await h2.close();
   }
@@ -500,13 +525,16 @@ test('C4 §7 item 12 mutants: the checker fails when the CSP is dropped or loose
   const code = formatRecoveryCode(Buffer.alloc(16, 0x2a));
   // Build a real flag-on page through the view (no server needed).
   return import('../src/mcp-oauth-views.ts').then(({ consentPage }) => {
-    const html = consentPage({ ...v, keys: { mode: 'unlock', rpId: 'mcp.zeusi.dev', challenge: 'x'.repeat(43), creds: [{ id: 'aWQ', salt: 'c2FsdA' }], recovery: true } });
-    const csp = `default-src 'none'; style-src 'unsafe-inline'; script-src ${CONSENT_SCRIPT_HASH}; form-action 'self' https://claude.ai; frame-ancestors 'none'; base-uri 'none'`;
+    const html = consentPage({ ...v, keys: { mode: 'unlock', rpId: 'mcp.zeusi.dev', challenge: 'x'.repeat(43), creds: [{ id: 'aWQ', salt: 'c2FsdA' }], recovery: true, required: false } });
+    const csp = `default-src 'none'; style-src 'unsafe-inline'; script-src ${CONSENT_SCRIPT_HASH}; connect-src 'self'; form-action 'self' https://claude.ai; frame-ancestors 'none'; base-uri 'none'`;
     assertHardened(html, csp, [code]);
     assert.throws(() => assertHardened(html, undefined, [code]), 'no CSP');
     assert.throws(() => assertHardened(html, csp.replace(/; script-src [^;]+/, ''), [code]), 'script-src dropped');
     assert.throws(() => assertHardened(html, csp.replace(CONSENT_SCRIPT_HASH, "'unsafe-inline'"), [code]), 'unsafe-inline');
     assert.throws(() => assertHardened(html, csp.replace("default-src 'none'", 'default-src *'), [code]), 'default-src loosened');
+    assert.throws(() => assertHardened(html, csp.replace("connect-src 'self'", 'connect-src *'), [code]), 'connect-src loosened');
+    assert.throws(() => assertHardened(html, csp.replace("connect-src 'self'", "connect-src 'self' https://example.com"), [code]), 'connect-src to another origin');
+    assert.throws(() => assertHardened(html, csp.replace("; connect-src 'self'", ''), [code]), 'connect-src dropped: the report could not be sent');
     assert.throws(() => assertHardened(html.replace('(function () {', '(function () { fetch("/x");'), csp, [code]), 'script changed: hash mismatch');
     assert.throws(() => assertHardened(html.replace('</section>', `<p>${code}</p></section>`), csp, [code]), 'code echoed');
     assert.throws(() => assertHardened(html.replace('</main>', '<img src="https://example.com/x.png"></main>'), csp, [code]), 'third-party request');
@@ -514,7 +542,7 @@ test('C4 §7 item 12 mutants: the checker fails when the CSP is dropped or loose
   });
 });
 
-test('C4 script (KTD7, KTD8): enroll without a PRF result from create() calls get() at once with the same salt; unlock uses evalByCredential; fills the form and submits', async () => {
+test('C4 script (KTD7, KTD8): enroll without a PRF result from create() calls get() at once with the same salt; unlock with its one stored passkey asks prf.eval with that salt (round 2); fills the form and submits', async () => {
   const b64u = (b: Uint8Array) => Buffer.from(b).toString('base64url');
   async function run(attrs: Record<string, string>, creds: { create?: (o: unknown) => Promise<unknown>; get: (o: unknown) => Promise<unknown> }) {
     const fields: Record<string, { value: string }> = Object.fromEntries(['enc', 'cred', 'prf', 'att', 'cdj', 'acdj', 'ad', 'sig'].map((k) => [k, { value: '' }]));
@@ -578,7 +606,10 @@ test('C4 script (KTD7, KTD8): enroll without a PRF result from create() calls ge
     { get: async (o) => { calls.push({ kind: 'get', o }); return { rawId: rawId.buffer.slice(rawId.byteOffset, rawId.byteOffset + rawId.length), response: assertion, getClientExtensionResults: () => ({ prf: { results: { first: out } } }) }; } },
   );
   assert.deepEqual([unlock.fields.att!.value, unlock.fields.cdj!.value, unlock.fields.acdj!.value, unlock.fields.ad!.value, unlock.fields.sig!.value], ['', '', b64u(acdj), b64u(adata), b64u(sig)]);
-  assert.deepEqual(Buffer.from(calls[0]!.o.publicKey.extensions.prf.evalByCredential[b64u(rawId)].first), salt);
+  // docs/plans/2026-12-04-signin-ux-round-2.md KTD1: one stored passkey -> prf.eval with its salt, naming only that passkey.
+  assert.deepEqual(Buffer.from(calls[0]!.o.publicKey.extensions.prf.eval.first), salt);
+  assert.equal(calls[0]!.o.publicKey.extensions.prf.evalByCredential, undefined);
+  assert.deepEqual(Array.from(calls[0]!.o.publicKey.allowCredentials, (c: { id: Uint8Array }) => Buffer.from(c.id).toString('base64url')), [b64u(rawId)]);
   assert.equal(unlock.fields.enc!.value, 'unlock');
   assert.equal(unlock.submittedWith, unlock.approve);
 

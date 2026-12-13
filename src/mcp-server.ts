@@ -1,6 +1,7 @@
 // Zeusi MCP connector (docs/mcp.md): a model-agnostic MCP server built on the official SDK.
 // Six tools, plus short aliases (startup, search, log_decision, context_for_task, prime, onboarding_status)
-// registered with the SAME config and handler as their zeusi_* tool (TOOL_ALIASES). Every one of
+// registered with the SAME config and handler as their zeusi_* tool (TOOL_ALIASES). The aliases stay
+// callable; tools/list hides them unless ZEUSI_MCP_LIST_ALIASES is on. Every one of
 // them goes through the gates below and the output wall (src/mcp-wall.ts). Canonical skill text:
 // skills/zeusi-startup. What Zeusi is: src/about.ts (instructions, zeusi://about, search `about`).
 //
@@ -9,7 +10,8 @@
 //                          src/lock-lifecycle.ts), served compact within a token budget or listed
 //                          in rules_remainder (src/startup-rules.ts), current focus (facts_current
 //                          kind state; an empty focus is said out loud) and decisions_current from
-//                          the last N days (with their links: src/decision-links.ts).
+//                          the last N days (with their links: src/decision-links.ts). Every result
+//                          also carries what_zeusi_is (src/about.ts WHAT_ZEUSI_IS), through the wall.
 //   zeusi_context_for_task READ-ONLY. "Speaks up first": the current decisions, locks and parked
 //                          items that apply to a task (src/context-for-task.ts), plus matching note
 //                          locks (src/note-locks.ts), ranked, cited, conflicts (decisions only)
@@ -61,10 +63,10 @@ import { copiesText, defaultFeedbackPath, FEEDBACK_REASON_MAX, recordFeedback, r
 import type { SecurityRunner } from './keychain.ts';
 import { defaultServeCheck, guardString, safeMessage, wallFilter, withheld, stringsOf, type ServeCheck } from './mcp-wall.ts';
 import {
-  ABOUT_SUMMARY, ABOUT_URI, aboutSections, CONTEXT_NOT_PERMISSION, FILL_MEMORY_LINE, fillMemoryLine, ICON_PNG_URL, ICON_SVG_URL,
+  ABOUT_SUMMARY, ABOUT_URI, aboutSections, CONTEXT_NOT_PERMISSION, FILL_MEMORY_LINE, fillMemoryLine, ICON_PNG_URL, ICON_SVG_URL, SITE_ICON_PNG_URL, SITE_ICON_SVG_URL,
   NO_WRITE_LINE, PERSONAL_DECISIONS_HANDLE, PERSONAL_DECISIONS_PENDING, PERSONAL_WRITE_LINE,
   RECONNECT_TO_FILL, RULES_HOWTO, SERVER_DESCRIPTION, SERVER_TITLE, SITE_URL,
-  personalAboutSections, SOURCES_OF_RULES_FACTS_FOCUS, WELCOME_MARKDOWN, welcomeMarkdown, WORKSPACE_UNAVAILABLE,
+  personalAboutSections, SOURCES_OF_RULES_FACTS_FOCUS, WELCOME_MARKDOWN, welcomeMarkdown, whatZeusiIsJson, whatZeusiIsLines, WORKSPACE_UNAVAILABLE,
 } from './about.ts';
 import {
   CONFLICT_HINT, contextItemJson, DEFAULT_CONTEXT_LIMIT, findConflicts, MAX_CONTEXT_LIMIT, MAX_TASK_CHARS, NOTHING_FOUND,
@@ -86,8 +88,9 @@ import {
 import { resolveService } from './service.ts';
 import { TenantError, TenantRefused } from './tenants.ts';
 import {
-  PREVIEW_ID_RE, WORKSPACE_WRITE_CAPS, WorkspaceWriteRefused, WRITES_OFF, type PreviewDocument, type WorkspaceCaller, type WorkspaceWrites,
+  PREVIEW_ID_RE, UPLOAD_TTL_MS, WORKSPACE_WRITE_CAPS, WorkspaceWriteRefused, WRITES_OFF, type PreviewDocument, type WorkspaceCaller, type WorkspaceWrites,
 } from './workspace-write.ts';
+import { UPLOAD_PATH_LIMITS } from './import-upload.ts';
 import {
   connectReadOnly, resolveTransport, SERVERLESS_ROLES, SERVERLESS_VALUE, TRANSPORT_ENV, type ReadOnlyConnectOptions,
 } from './transport.ts';
@@ -95,20 +98,93 @@ import {
 export const TOOL_NAMES = [
   'zeusi_startup', 'zeusi_search', 'zeusi_log_decision', 'zeusi_search_feedback', 'zeusi_context_for_task', 'zeusi_onboarding_status',
 ] as const;
-/** Short names some clients / prompts use. Same input schema, same handler, same gates and walls. */
+/** Short names some clients / prompts still call. Same input schema, same handler, same gates and walls.
+ * tools/list hides them unless ZEUSI_MCP_LIST_ALIASES is on (`on` / `1` / `true`).
+ */
 export const TOOL_ALIASES = {
   startup: 'zeusi_startup', search: 'zeusi_search', log_decision: 'zeusi_log_decision',
   context_for_task: 'zeusi_context_for_task', prime: 'zeusi_context_for_task', onboarding_status: 'zeusi_onboarding_status',
 } as const;
-/** Every name the server lists: the zeusi_* tools first, then the aliases. */
+/** Every registered name: the zeusi_* tools first, then the aliases (aliases are callable; listed only when ZEUSI_MCP_LIST_ALIASES is on). */
 export const ALL_TOOL_NAMES: readonly string[] = [...TOOL_NAMES, ...Object.keys(TOOL_ALIASES)];
+/** When on, tools/list includes the short aliases. Calls to them always work. */
+export const LIST_ALIASES_ENV = 'ZEUSI_MCP_LIST_ALIASES';
+/** When on, tools/list includes zeusi_vault_upsert. Calls from a personal write grant always work. */
+export const LIST_VAULT_UPSERT_ENV = 'ZEUSI_MCP_LIST_VAULT_UPSERT';
+export function envFlagOn(env: NodeJS.ProcessEnv | undefined, key: string): boolean {
+  const v = (env?.[key] ?? '').trim().toLowerCase();
+  return v === 'on' || v === '1' || v === 'true';
+}
+
 /**
- * Own-workspace write tools (docs/plans/2026-11-18-workspace-write-import-plan.md KTD7). Registered
- * ONLY on a personal connection whose grant has zeusi.workspace_write; never on a team connection,
+ * Workspace write tools shown in tools/list by default. zeusi_vault_upsert is for the owner's
+ * scheduled vault routine (it calls the name directly); it stays callable on a personal write
+ * grant but is omitted from the public list unless ZEUSI_MCP_LIST_VAULT_UPSERT is on.
+ */
+export const LISTED_WORKSPACE_WRITE_TOOL_NAMES = ['zeusi_import_preview', 'zeusi_import_commit', 'zeusi_sync_batch', 'zeusi_import_upload'] as const;
+
+export type ToolListOptions = {
+  canWrite: boolean;
+  workspaceWrites: boolean;
+  listAliases: boolean;
+  listVaultUpsert: boolean;
+};
+
+/** Whether a registered tool name should appear in tools/list. */
+export function isListedToolName(name: string, opts: ToolListOptions): boolean {
+  const aliasTarget = (TOOL_ALIASES as Record<string, string>)[name];
+  if (aliasTarget !== undefined) {
+    if (!opts.listAliases) return false;
+    return isListedToolName(aliasTarget, { ...opts, listAliases: false });
+  }
+  if (name === 'zeusi_log_decision') return opts.canWrite;
+  if (name === 'zeusi_vault_upsert') return opts.workspaceWrites && opts.listVaultUpsert;
+  if ((LISTED_WORKSPACE_WRITE_TOOL_NAMES as readonly string[]).includes(name)) return opts.workspaceWrites;
+  if ((TOOL_NAMES as readonly string[]).includes(name)) return true;
+  return false;
+}
+
+/** Every name tools/list should return for this connection (stable order: canonical, then aliases, then workspace writes). */
+export function listedToolNames(opts: ToolListOptions): string[] {
+  const names = [
+    ...TOOL_NAMES.filter((n) => isListedToolName(n, opts)),
+    ...Object.keys(TOOL_ALIASES).filter((n) => isListedToolName(n, opts)),
+    ...WORKSPACE_WRITE_TOOL_NAMES.filter((n) => isListedToolName(n, opts)),
+  ];
+  return names;
+}
+
+type ListHandler = (request: unknown, extra: unknown) => Promise<unknown>;
+
+/**
+ * Keep aliases and (by default) zeusi_vault_upsert registered so tools/call still works, but
+ * drop them from tools/list. The official SDK's `enabled: false` also rejects calls, so we wrap
+ * the existing list handler instead. Fail closed if that handler is missing.
+ */
+export function filterListedTools(server: McpServer, shouldList: (name: string) => boolean): void {
+  const proto = server.server as unknown as { _requestHandlers: Map<string, ListHandler> };
+  const existing = proto._requestHandlers.get('tools/list');
+  if (!existing) throw new Error('internal: tools/list handler missing; refusing to start with an unfiltered list');
+  proto._requestHandlers.set('tools/list', async (request, extra) => {
+    const result = await existing(request, extra) as { tools?: Array<{ name: string }> };
+    if (!Array.isArray(result?.tools)) throw new Error('internal: tools/list returned no tools array');
+    return { ...result, tools: result.tools.filter((t) => shouldList(t.name)) };
+  });
+}
+
+/**
+ * Own-workspace write tools (docs/plans/2026-11-18-workspace-write-import-plan.md KTD7; zeusi_import_upload:
+ * docs/plans/2026-12-01-bulk-import-preview.md KTD11). Registered
+ * ONLY on a personal connection whose grant has zeusi.workspace_write; never on a Sovra connection,
  * a static bearer token or a read-only personal grant (the hosted handler refuses them first, 403).
  * No aliases.
  */
-export const WORKSPACE_WRITE_TOOL_NAMES = ['zeusi_import_preview', 'zeusi_import_commit', 'zeusi_sync_batch'] as const;
+export const WORKSPACE_WRITE_TOOL_NAMES = ['zeusi_import_preview', 'zeusi_import_commit', 'zeusi_sync_batch', 'zeusi_import_upload', 'zeusi_vault_upsert'] as const;
+/** zeusi_import_preview takes documents OR an upload_id (the MCP schema cannot say "exactly one"). */
+export const PREVIEW_ONE_INPUT =
+  'Give exactly one of documents (pasted notes, a decision log or a chat export) or upload_id (from zeusi_import_upload). Nothing was saved.';
+/** One upload bundle string: no longer than the hosted request body (src/mcp-hosted.ts MAX_BODY_BYTES) could carry. */
+export const UPLOAD_BUNDLE_MAX_CHARS = 1024 * 1024;
 /** The preferred login zeusi_log_decision writes as (migrations/0012, group zeusi_decision_write). */
 export const WRITE_ROLE = 'zeusi_box_decision';
 /** Transitional fallback until the owner applies 0012 and sets its password (docs/roles.md). */
@@ -142,14 +218,19 @@ export const DEFAULT_SEARCH_FN = search;
  * The MCP `instructions` for a connection (F4): they name only tools this connection lists.
  * canWrite = zeusi_log_decision is registered (non-read token class AND a write service). A read
  * connection gets one honest line instead and never sees the write tool's name. F5: a returned
- * decision is context, not permission.
+ * decision is context, not permission. Every form carries the plain-English story (src/about.ts
+ * whatZeusiIsLines: WHAT_ZEUSI_IS and what to do with it) AFTER the every-session steps and the F5,
+ * "cannot force" and wall lines, right before "First run": Claude Code passes a model only the first
+ * 2,048 characters of a server's instructions (anthropics/claude-code#43474: "put critical details near
+ * the start"), so the steps come first. There the model still gets the story whole from zeusi_startup's
+ * what_zeusi_is (step 1). test/what-zeusi-is.test.ts pins the position and the budget.
  */
-export function mcpInstructions(canWrite: boolean, workspace: 'team' | 'personal' = 'team', canFill = false): string {
+export function mcpInstructions(canWrite: boolean, workspace: 'work' | 'personal' = 'work', canFill = false): string {
   const fill = workspace === 'personal' && canFill;
   return [
     ...(workspace === 'personal'
       ? [fill ? PERSONAL_INSTRUCTIONS_LEAD_FILL : PERSONAL_INSTRUCTIONS_LEAD, fill ? PERSONAL_WORKSPACE_NOTE_FILL : PERSONAL_WORKSPACE_NOTE, 'Use it like this, every session:']
-      : [ABOUT_SUMMARY, 'Zeusi is the team\'s sourced memory (rules, focus, decisions, notes). Use it like this, every session:']),
+      : [ABOUT_SUMMARY, 'Zeusi is Sovra\'s sourced memory (rules, focus, decisions, notes). Use it like this, every session:']),
     '1. At session start, call zeusi_startup once and follow the standing rules, current focus and recent decisions it returns.',
     '2. At the start of every task, call zeusi_context_for_task with a short description of the work. Treat returned locks and stops as binding unless the owner overrides them, respect parked items, cite each item you use, and ask the owner about any listed conflict. An empty list means Zeusi has nothing that applies: say so, never invent one.',
     '3. Before answering the user, and before asking the owner anything, call zeusi_search first. Cite every hit you rely on by its source_uri and source_ts (add scope and heading_path when useful). If no hit answers the question, say so, then ask.',
@@ -157,25 +238,26 @@ export function mcpInstructions(canWrite: boolean, workspace: 'team' | 'personal
     canWrite
       ? '5. Call zeusi_log_decision only for a decision the owner actually made, with its real source (invent=NO).'
       : fill
-        ? `5. Write only into this workspace and only with the user's yes: zeusi_import_preview first (nothing is saved), then zeusi_import_commit with confirm: true. ${PERSONAL_WRITE_LINE}`
+        ? `5. Write only into this workspace. Filling your memory: zeusi_import_preview first (nothing is saved), then zeusi_import_commit with confirm: true only after the user says yes. For many notes with their folders, send them with zeusi_import_upload first (nothing is saved), then preview that upload. A nightly sync you set up (zeusi_sync_batch) adds, updates and removes the listed notes with no preview step. ${PERSONAL_WRITE_LINE}`
         : NO_WRITE_LINE,
     `${CONTEXT_NOT_PERMISSION} Locks and stops still limit what you do; no decision widens it.`,
     'Zeusi cannot force you to call a tool; it can only ask. Following these steps is how you avoid breaking a lock or redoing parked work.',
     'Walled content is never returned; an omitted item is counted in "withheld", never paraphrased.',
+    ...whatZeusiIsLines(),
     workspace === 'personal'
       ? fill
         ? `First run: if zeusi_onboarding_status says empty, tell the user this personal workspace is empty and offer to fill it. ${FILL_STEPS}`
         : 'First run: if zeusi_onboarding_status says empty, tell the user this personal workspace is empty; importing into it is not available yet.'
       : `First run: if zeusi_onboarding_status says empty, offer the onboarding prompt; the import is a CLI the user runs. ${CANNOT_RUN_IT}`,
-    `Aliases: startup = zeusi_startup, search = zeusi_search, ${canWrite ? 'log_decision = zeusi_log_decision, ' : ''}context_for_task = prime = zeusi_context_for_task, onboarding_status = zeusi_onboarding_status (same tools). Prompts: start-task, onboarding.`,
+    `Short names still work as calls (they are not listed separately): startup = zeusi_startup, search = zeusi_search, ${canWrite ? 'log_decision = zeusi_log_decision, ' : ''}context_for_task = prime = zeusi_context_for_task, onboarding_status = zeusi_onboarding_status. Prompts: start-task, onboarding.`,
   ].join('\n');
 }
 
 /** The first line for a personal-workspace connection that can fill its workspace (KTD9). */
 export const PERSONAL_INSTRUCTIONS_LEAD_FILL =
   'Zeusi is a model-agnostic, sourced memory (rules, focus, decisions, notes), each item with its source. A decision is context, not permission. '
-  + `Reads this workspace; writes only into it, only after a preview the user approves; invent=NO. Full description: resource ${ABOUT_URI}.`;
-/** The first line for a personal-workspace connection (open sign-up): no team-workspace description. */
+  + `Reads this workspace; writes only into it. Filling your memory (zeusi_import_commit) is only after a preview the user approves. A nightly sync you set up (zeusi_sync_batch) adds, updates and removes the listed notes with no preview step. invent=NO. Full description: resource ${ABOUT_URI}.`;
+/** The first line for a personal-workspace connection (open sign-up): no Sovra description. */
 export const PERSONAL_INSTRUCTIONS_LEAD =
   'Zeusi is a model-agnostic, sourced memory (rules, focus, decisions, notes), each item with its source. A decision is context, not permission. '
   + `Read-only on this connection; invent=NO. Full description: resource ${ABOUT_URI}.`;
@@ -267,11 +349,11 @@ export interface McpDeps {
   /**
    * Hosted personal workspace only (open sign-up, src/mcp-hosted.ts): a fail-closed session bound to
    * exactly that workspace (src/tenants.ts TenantRouter.open). When set, EVERY read tool uses it
-   * instead of the team read service, and the write tool is never registered.
+   * instead of the Sovra read service, and the write tool is never registered.
    */
   tenantRead?: (() => Promise<Db>) | undefined;
-  /** Which workspace this connection reads: 'personal' only together with tenantRead. Default 'team'. */
-  workspace?: 'team' | 'personal' | undefined;
+  /** Which workspace this connection reads: 'personal' only together with tenantRead. Default 'work'. */
+  workspace?: 'work' | 'personal' | undefined;
   /**
    * Hosted personal workspace with a zeusi.workspace_write grant only (src/mcp-hosted.ts): the caller
    * (tenant + grant from the principal, never the request) and the write service, or null when this
@@ -287,7 +369,7 @@ export interface McpDeps {
    * C7 (docs/plans/2026-11-19-c7-read-path.md KTD1): hosted personal workspace only: this request's read route
    * (src/read-route.ts), computed once per request BEFORE the workspace session opens (the enc_state, and on the
    * sealed route this request's wrap proof). Throws ReadRouteRefused (served) or a TenantError (unavailable).
-   * Unset (the team, stdio, --http): today's plain path.
+   * Unset (Sovra, stdio, --http): today's plain path.
    */
   readRoute?: (() => Promise<ReadRoute>) | undefined;
 }
@@ -354,6 +436,22 @@ function strict<T extends z.ZodRawShape>(shape: T) {
 }
 const isoTs = () => z.iso.datetime({ offset: true });
 
+/**
+ * The Sovra read gate: ONE rule for every MCP read tool and the web dashboard (src/dashboard-data.ts). The transport
+ * must be valid and the read service must name a read-only login (else ToolRefused, before any connection); then a
+ * read-only connection (connectRead is the test seam).
+ */
+export async function openWorkRead(deps: Pick<McpDeps, 'env' | 'home' | 'readService' | 'connectRead' | 'runSecurity' | 'readOnlyOptions'>): Promise<Db> {
+  const svcOpts = { env: deps.env, home: deps.home ?? homedir() };
+  resolveTransport(deps.env); // an invalid ZEUSI_TRANSPORT is refused here (no connection)
+  const user = resolveService(deps.readService, svcOpts).user;
+  if (!READ_ROLES.includes(user)) {
+    throw new ToolRefused(`read tools run only as a read-only login (${READ_ROLES.join(', ')}); service ${deps.readService} is not one. No connection made.`);
+  }
+  if (deps.connectRead) return deps.connectRead(deps.readService);
+  return connectReadOnly(deps.readService, { ...svcOpts, ...(deps.runSecurity ? { runSecurity: deps.runSecurity } : {}), ...(deps.readOnlyOptions ?? {}) });
+}
+
 export function createZeusiMcpServer(deps: McpDeps, state: McpState = createMcpState()): McpServer {
   const env = deps.env;
   const home = deps.home ?? homedir();
@@ -378,15 +476,9 @@ export function createZeusiMcpServer(deps: McpDeps, state: McpState = createMcpS
   };
 
   async function openRead(): Promise<Db> {
-    // A personal workspace never falls back to the team read service: its own session or nothing.
+    // A personal workspace never falls back to the Sovra read service: its own session or nothing.
     if (personal) return deps.tenantRead!();
-    resolveTransport(env); // an invalid ZEUSI_TRANSPORT is refused here (no connection)
-    const user = resolveService(deps.readService, svcOpts).user;
-    if (!READ_ROLES.includes(user)) {
-      throw new ToolRefused(`read tools run only as a read-only login (${READ_ROLES.join(', ')}); service ${deps.readService} is not one. No connection made.`);
-    }
-    if (deps.connectRead) return deps.connectRead(deps.readService);
-    return connectReadOnly(deps.readService, { ...svcOpts, ...(deps.runSecurity ? { runSecurity: deps.runSecurity } : {}), ...(deps.readOnlyOptions ?? {}) });
+    return openWorkRead(deps);
   }
 
   /** Write gate steps 1-3 (offline, no secret read). Returns the service and its (allowed) user. */
@@ -412,7 +504,7 @@ export function createZeusiMcpServer(deps: McpDeps, state: McpState = createMcpS
     throw new ToolRefused('a personal workspace connection needs both its workspace session and workspace: personal');
   }
   if (deps.workspaceWrite && !personal) throw new ToolRefused('own-workspace writes exist only on a personal workspace connection');
-  const workspace = personal ? 'personal' as const : 'team' as const;
+  const workspace = personal ? 'personal' as const : 'work' as const;
   const canWrite = !personal && deps.toolClass !== 'read' && !!deps.writeService;
   // Form B (KTD9): only when filling really works on this connection (write grant AND writer on).
   const canFill = personal && !!deps.workspaceWrite?.writes;
@@ -426,6 +518,8 @@ export function createZeusiMcpServer(deps: McpDeps, state: McpState = createMcpS
     description: SERVER_DESCRIPTION,
     websiteUrl: SITE_URL,
     icons: [
+      { src: SITE_ICON_PNG_URL, mimeType: 'image/png', sizes: ['512x512'] },
+      { src: SITE_ICON_SVG_URL, mimeType: 'image/svg+xml', sizes: ['any'] },
       { src: ICON_PNG_URL, mimeType: 'image/png', sizes: ['512x512'] },
       { src: ICON_SVG_URL, mimeType: 'image/svg+xml', sizes: ['any'] },
     ],
@@ -451,20 +545,36 @@ export function createZeusiMcpServer(deps: McpDeps, state: McpState = createMcpS
     return queryId;
   };
 
+  /**
+   * Claude's directory (and the MCP display-name fallback) reads annotations.title, not only the
+   * top-level title. Keep both identical to the human title we already ship.
+   */
+  const withAnnotationsTitle = <C extends { title?: string; annotations?: Record<string, unknown> }>(config: C): C => {
+    const title = config.title;
+    if (typeof title !== 'string' || title === '') return config;
+    return { ...config, annotations: { ...config.annotations, title } };
+  };
+
   /** Register a zeusi_* tool and, if it has any, its aliases with the same config and handler. */
   const register: typeof server.registerTool = ((name: string, config: never, cb: never) => {
-    const tool = server.registerTool(name, config, cb);
+    const cfg = withAnnotationsTitle(config as { title?: string; annotations?: Record<string, unknown> });
+    const tool = server.registerTool(name, cfg as never, cb);
     for (const [alias, target] of Object.entries(TOOL_ALIASES)) {
       if (target !== name) continue;
-      const c = config as { title?: string; description?: string };
-      server.registerTool(alias, { ...(config as object), title: `${c.title ?? name} (alias of ${name})`, description: `Alias of ${name}. ${c.description ?? ''}` } as never, cb);
+      const c = cfg as { title?: string; description?: string; annotations?: Record<string, unknown> };
+      const aliasTitle = `${c.title ?? name} (alias of ${name})`;
+      server.registerTool(alias, withAnnotationsTitle({
+        ...(c as object),
+        title: aliasTitle,
+        description: `Alias of ${name}. ${c.description ?? ''}`,
+      }) as never, cb);
     }
     return tool;
   }) as never;
 
   register('zeusi_startup', {
     title: 'Zeusi startup',
-    description: `Call once at session start. Returns EVERY current standing rule (recorded rules, and the CURRENT locks of the standing ops/meta notes or of notes that mark them standing_locks; superseded / expired locks are not rules): the top-ranked in compact one-line form in rules (within a token budget), every other one listed in rules_remainder with id, subject and cite (look it up with zeusi_context_for_task; it binds like a served rule), rules_total the full count; current focus, newest per subject (or a plain message saying why none is recorded) and the owner's decisions from the last N days (default ${defaultDays}, max ${MAX_DECISION_DAYS}), each with source_uri and source_ts. Read-only.`,
+    description: `Call once at session start. Returns EVERY current standing rule (recorded rules, and the CURRENT locks of the standing ops/meta notes or of notes that mark them standing_locks; superseded / expired locks are not rules): the top-ranked in compact one-line form in rules (within a token budget), every other one listed in rules_remainder with id, subject and cite (look it up with zeusi_context_for_task; it binds like a served rule), rules_total the full count; current focus, newest per subject (or a plain message saying why none is recorded) and the owner's decisions from the last N days (default ${defaultDays}, max ${MAX_DECISION_DAYS}), each with source_uri and source_ts; also what_zeusi_is, a plain-English description of Zeusi to give the user when they ask what it is. Read-only.`,
     inputSchema: strict({ days: z.number().int().min(1).max(MAX_DECISION_DAYS).optional() }),
     annotations: { readOnlyHint: true, destructiveHint: false, idempotentHint: true, openWorldHint: false },
   }, async (args) => {
@@ -534,7 +644,10 @@ export function createZeusiMcpServer(deps: McpDeps, state: McpState = createMcpS
           }));
           // Each link is guarded on its own (a walled link is dropped and counted), then the decision whole.
           const D = serveWithLinks(decisions, serveCheck);
-          // Personal workspaces only (the team path runs no extra query and its output is unchanged).
+          // What Zeusi is (src/about.ts WHAT_ZEUSI_IS): code-shipped, served like every item: through the output wall
+          // and the serve-time secret check, as served; withheld and counted if it ever trips, never rewritten.
+          const Z = wallFilter([whatZeusiIsJson()], serveCheck);
+          // Personal workspaces only (the Sovra path runs no extra query and its output is unchanged).
           // Empty = the ONE rule shared with zeusi_onboarding_status (src/onboarding.ts emptinessCounts):
           // no fact, note, chunk or decision. Imported notes without a rule are NOT empty (live finding 2026-11-18).
           const ws = personal ? await src.emptiness(null) : null;
@@ -543,8 +656,8 @@ export function createZeusiMcpServer(deps: McpDeps, state: McpState = createMcpS
           // Personal path only, and only for that message: does the workspace know its own person (`me`)?
           const knowsPerson = noRulesPersonal ? await src.knowsPerson() : false;
           observe({
-            tool: 'zeusi_startup', hitCount: rulesPlan.served.length + focus.length + D.kept.length, withheld: R.withheld + F.withheld + D.withheld,
-            secretWithheld: R.secretWithheld + F.secretWithheld + D.secretWithheld,
+            tool: 'zeusi_startup', hitCount: rulesPlan.served.length + focus.length + D.kept.length, withheld: R.withheld + F.withheld + D.withheld + Z.withheld,
+            secretWithheld: R.secretWithheld + F.secretWithheld + D.secretWithheld + Z.secretWithheld,
           });
           return ok({
             ...(emptyPersonal ? { workspace: 'personal', empty: true, message: empties.startup, welcome: canFill ? welcomeMarkdown(fillMemoryLine(true)) : WELCOME_MARKDOWN } : {}),
@@ -553,6 +666,7 @@ export function createZeusiMcpServer(deps: McpDeps, state: McpState = createMcpS
               message: startupNoRulesMessage(ws.counts.notes, ws.capped.notes, ws.counts.decisions, knowsPerson),
               ...(canFill ? { next: `Adding more is optional. ${FILL_STEPS}` } : fillState === 'reconnect' ? { next: RECONNECT_TO_FILL } : {}),
             } : {}),
+            ...(Z.kept.length > 0 ? { what_zeusi_is: Z.kept[0] } : {}),
             generated_at: (deps.now?.() ?? new Date()).toISOString(), days,
             rules: rulesPlan.served, rules_served: rulesPlan.served.length, rules_total: rulesTotal,
             rules_remainder: rulesPlan.remainder, rules_remainder_count: rulesPlan.remainder.length,
@@ -562,7 +676,7 @@ export function createZeusiMcpServer(deps: McpDeps, state: McpState = createMcpS
             sources: SOURCES_OF_RULES_FACTS_FOCUS,
             focus, ...(focus.length === 0 ? { focus_message: NO_FOCUS_MESSAGE } : {}),
             ...(focusOlder > 0 ? { focus_older_same_subject: focusOlder } : {}),
-            decisions: D.kept, withheld: R.withheld + F.withheld + D.withheld,
+            decisions: D.kept, withheld: R.withheld + F.withheld + D.withheld + Z.withheld,
             reminder: 'Before answering or asking the owner, call zeusi_search and cite source_uri + source_ts.',
           });
         } finally {
@@ -578,7 +692,7 @@ export function createZeusiMcpServer(deps: McpDeps, state: McpState = createMcpS
 
   register('zeusi_search', {
     title: 'Zeusi search',
-    description: `Search Zeusi before answering or asking the owner. Returns note/chunk hits in \`hits\` and the owner's current decisions (matched on their exact words and applies_to) in \`decisions\`. Cite hits by source_uri + source_ts. limit 1..${MAX_LIMIT} (default 10, per list), scope ${SEARCH_SCOPES.join('|')}, hybrid (default true: full text always runs; false = semantic only when a key is set). Read-only. Returns a query_id for zeusi_search_feedback.`,
+    description: `Search Zeusi before answering or asking the owner. Returns note/chunk hits in \`hits\` and the owner's current decisions (matched on their exact words and applies_to) in \`decisions\`. Cite hits by source_uri + source_ts. limit 1..${MAX_LIMIT} (default 10, per list), scope ${SEARCH_SCOPES.join('|')}, hybrid (default true: full text always runs; false = meaning only, when this server has meaning search). Read-only. Returns a query_id for zeusi_search_feedback.`,
     inputSchema: strict({
       query: z.string().trim().min(1).max(4000),
       limit: z.number().int().min(1).max(MAX_LIMIT).optional(),
@@ -587,7 +701,9 @@ export function createZeusiMcpServer(deps: McpDeps, state: McpState = createMcpS
     }),
     // Open world: with an embeddings key (and not on the sealed route) the query goes to the OpenAI embeddings API
     // (src/embeddings.ts). Not idempotent: each such call is billed and counted in the local spend ledger
-    // (src/search.ts QueryLedger), whose caps turn a later identical call lexical-only.
+    // (src/search.ts QueryLedger), whose caps turn a later identical call lexical-only. The sealed route's meaning
+    // search uses the in-process local model only (src/local-embed.ts; no network), and its fill changes what a
+    // later identical call can rank (docs/plans/2026-12-04-local-semantic-personal.md KTD11).
     annotations: { readOnlyHint: true, destructiveHint: false, idempotentHint: false, openWorldHint: true },
   }, async (args) => {
     try {
@@ -598,8 +714,10 @@ export function createZeusiMcpServer(deps: McpDeps, state: McpState = createMcpS
         state.ledger ??= new QueryLedger(deps.queryLedgerPath ?? defaultLedgerPath(home));
         // C7 KTD7 / §7.11: the sealed route never builds or calls an embeddings client.
         const client = route.kind === 'sealed' ? null : deps.embeddings ? deps.embeddings() : (env[OPENAI_KEY_ENV]?.trim() ? createOpenAIClient({ env }) : null);
+        // `workspace` picks the plain route's no-client notice (src/search.ts): a personal workspace is told it is searched
+        // by keyword, never "no key". The sealed route ignores it and serves its own notices (src/sealed-read.ts).
         const r = await src.search({
-          db, query: args.query, limit: args.limit ?? 10, hybrid: args.hybrid ?? DEFAULT_SEARCH_HYBRID, client, ledger: state.ledger,
+          db, query: args.query, limit: args.limit ?? 10, hybrid: args.hybrid ?? DEFAULT_SEARCH_HYBRID, client, ledger: state.ledger, workspace,
           ...(args.scope !== undefined ? { scope: args.scope } : {}), ...(deps.now ? { now: deps.now } : {}),
         });
         const hits = r.hits.map((h) => ({
@@ -624,8 +742,10 @@ export function createZeusiMcpServer(deps: McpDeps, state: McpState = createMcpS
           tool: 'zeusi_search', hitCount: W.kept.length + D.kept.length, withheld: W.withheld + D.withheld + A.withheld,
           secretWithheld: W.secretWithheld + D.secretWithheld + A.secretWithheld + N.secretWithheld,
         });
+        // Meaning search coverage (sealed route only): two numbers, never text.
+        const coverage = r.coverage ? { passages: r.coverage.passages, indexed: r.coverage.indexed } : undefined;
         return ok({
-          query_id: queryId, mode: r.mode, ...(notice !== undefined ? { notice } : {}), hits: W.kept, decisions: D.kept,
+          query_id: queryId, mode: r.mode, ...(notice !== undefined ? { notice } : {}), ...(coverage ? { coverage } : {}), hits: W.kept, decisions: D.kept,
           about: A.kept, withheld: W.withheld + D.withheld + A.withheld,
           ...(personal && W.kept.length === 0 && D.kept.length === 0 ? { message: empties.search } : {}),
           cite: 'cite each hit or decision you use as <source_uri> @ <source_ts>',
@@ -844,7 +964,7 @@ export function createZeusiMcpServer(deps: McpDeps, state: McpState = createMcpS
       if (args.reason && withheld([args.reason])) throw new ToolRefused('withheld: the reason trips the wall (or looks like a credential / host); nothing recorded.');
       if (args.reason && copiesText(args.reason, memo.texts)) throw new ToolRefused('the reason copies chunk text; give a short reason in your own words. Nothing recorded.');
       const at = deps.now?.() ?? new Date();
-      // A personal workspace's ledger holds a keyed hash of the uri and no reason (C2 KTD1, KTD2); the team's is unchanged (D4).
+      // A personal workspace's ledger holds a keyed hash of the uri and no reason (C2 KTD1, KTD2); Sovra's is unchanged (D4).
       if (personal) recordWorkspaceFeedback(deps.feedbackPath ?? defaultFeedbackPath(home), { queryId: args.query_id, sourceUri: args.source_uri, useful: args.useful }, at);
       else recordFeedback(deps.feedbackPath ?? defaultFeedbackPath(home), { queryId: args.query_id, sourceUri: args.source_uri, useful: args.useful, reason: args.reason }, at);
       observe({ tool: 'zeusi_search_feedback', hitCount: 0, withheld: 0, secretWithheld: 0 });
@@ -856,6 +976,12 @@ export function createZeusiMcpServer(deps: McpDeps, state: McpState = createMcpS
 
   if (personal && deps.workspaceWrite) registerWorkspaceWriteTools(deps.workspaceWrite);
 
+  filterListedTools(server, (name) => isListedToolName(name, {
+    canWrite,
+    workspaceWrites: !!deps.workspaceWrite,
+    listAliases: envFlagOn(env, LIST_ALIASES_ENV),
+    listVaultUpsert: envFlagOn(env, LIST_VAULT_UPSERT_ENV),
+  }));
   return server;
 
   /**
@@ -884,26 +1010,42 @@ export function createZeusiMcpServer(deps: McpDeps, state: McpState = createMcpS
     const caps = WORKSPACE_WRITE_CAPS;
     const textField = (max: number) => z.string().min(1).max(max);
 
-    server.registerTool('zeusi_import_preview', {
+    register('zeusi_import_preview', {
       title: 'Zeusi import preview (your workspace)',
-      description: 'Step 1 of filling the user\'s OWN workspace: a dry run, NOTHING is saved. Pass the user\'s pasted notes (markdown), a decision log, or a Claude / ChatGPT conversations.json export as documents. '
-        + 'Zeusi runs its safety filters (secrets, credentials, walled content are withheld or quarantined) and returns counts, a short list of what would be saved (titles and first lines), and a preview_id. '
+      description: 'Step 1 of filling the user\'s OWN workspace: a dry run, NOTHING is saved. Pass the user\'s pasted notes (markdown), a decision log, or a Claude / ChatGPT conversations.json export as documents, '
+        + 'OR the upload_id of an upload made with zeusi_import_upload (many notes, each keeping its folder path). Give exactly one of the two. '
+        + 'Zeusi runs its safety filters (secrets, credentials, walled content are withheld or quarantined) and returns counts, a short list of what would be saved (titles and first lines; for an upload also each item\'s path, the notes per top folder and per scope), and a preview_id. '
         + 'Show that preview to the user; call zeusi_import_commit only after they clearly say yes. '
         + `A decision-log entry becomes a decision only in the format in ${ABOUT_URI}#decision-format; kept_as_notes says why an entry stays a note. `
-        + `Limits: ${caps.previewDocuments} documents, ${caps.documentBytes / 1024} KiB each, ${Math.round(caps.previewTotalBytes / 1000)} KB in total.`,
+        + `Limits for documents: ${caps.previewDocuments} documents, ${caps.documentBytes / 1024} KiB each, ${Math.round(caps.previewTotalBytes / 1000)} KB in total; the preview lasts 30 minutes. `
+        + `A preview of an upload lasts ${UPLOAD_TTL_MS / 3_600_000} hours; asking again with the same upload_id shows the same preview.`,
       inputSchema: strict({
         documents: z.array(strict({
           kind: z.enum(['markdown', 'decision-log', 'claude-export', 'chatgpt-export']),
           text: textField(caps.documentBytes),
           title: z.string().trim().max(120).optional(),
           format: z.enum(['markdown', 'jsonl']).optional(),
-        })).min(1).max(caps.previewDocuments),
+        })).min(1).max(caps.previewDocuments).optional(),
+        upload_id: z.string().regex(PREVIEW_ID_RE).optional(),
       }),
       annotations: { readOnlyHint: true, destructiveHint: false, idempotentHint: false, openWorldHint: false },
     }, async (args) => {
       if (!ww.writes) return off('zeusi_import_preview');
+      // The MCP input schema is one object: the "exactly one of documents / upload_id" rule is checked here.
+      if ((args.documents === undefined) === (args.upload_id === undefined)) {
+        observe({ tool: 'zeusi_import_preview', hitCount: 0, withheld: 0, secretWithheld: 0, error: 'tool_refused' });
+        return { content: [{ type: 'text', text: PREVIEW_ONE_INPUT }], isError: true };
+      }
+      if (args.upload_id !== undefined) {
+        try {
+          const r = await ww.writes.previewUpload(ww.caller, args.upload_id);
+          return writeResult('zeusi_import_preview', r, r['status'] === 'preview' ? (r['counts'] as { notes: number }).notes : 0);
+        } catch (e) {
+          return writeFailed('zeusi_import_preview', e);
+        }
+      }
       try {
-        const docs: PreviewDocument[] = args.documents.map((d) => (d.kind === 'markdown'
+        const docs: PreviewDocument[] = args.documents!.map((d) => (d.kind === 'markdown'
           ? { kind: 'markdown' as const, text: d.text, title: d.title }
           : d.kind === 'decision-log' ? { kind: 'decision-log' as const, text: d.text, format: d.format } : { kind: d.kind, text: d.text }));
         const r = await ww.writes.preview(ww.caller, docs);
@@ -913,10 +1055,11 @@ export function createZeusiMcpServer(deps: McpDeps, state: McpState = createMcpS
       }
     });
 
-    server.registerTool('zeusi_import_commit', {
+    register('zeusi_import_commit', {
       title: 'Zeusi import commit (your workspace)',
-      description: 'Step 2: save exactly the preview the user approved into their OWN workspace. Needs the preview_id from zeusi_import_preview (valid 30 minutes, this connection only) and confirm: true. '
-        + 'Never call it without the user\'s explicit yes to that preview. Saving the same preview twice saves nothing the second time.',
+      description: 'Step 2: save exactly the preview the user approved into their OWN workspace. Needs the preview_id from zeusi_import_preview (valid 30 minutes, or 24 hours for a preview of an upload; this connection only) and confirm: true. '
+        + 'Never call it without the user\'s explicit yes to that preview. Saving the same preview twice saves nothing the second time. '
+        + 'If some notes could not be saved (status ok_partial with retry), the preview stays open: call it again with the same preview_id to save them.',
       inputSchema: strict({ preview_id: z.string().regex(PREVIEW_ID_RE), confirm: z.literal(true) }),
       annotations: { readOnlyHint: false, destructiveHint: false, idempotentHint: true, openWorldHint: false },
     }, async (args) => {
@@ -929,15 +1072,18 @@ export function createZeusiMcpServer(deps: McpDeps, state: McpState = createMcpS
       }
     });
 
-    server.registerTool('zeusi_sync_batch', {
+    register('zeusi_sync_batch', {
       title: 'Zeusi nightly sync (your workspace)',
       description: 'For a nightly routine the user set up: add or update notes in the user\'s OWN workspace and remove the ones that are gone. '
-        + 'items: notes in the HQ export layout (path <project>/YYYY-MM-DD-<slug>.md, text with frontmatter project, kind, date, title, source). '
-        + 'deleted: paths of notes that no longer exist. The same safety filters as the nightly export run first; unchanged notes are skipped. '
-        + `Limits: ${caps.syncItems} items, ${caps.syncItemBytes / 1024} KiB each, ${caps.syncDeleted} deleted paths per batch.`,
+        + 'items: each note\'s path and text. A path is the note\'s relative path below the vault root, folders kept, a .md file '
+        + '(for example Work/products/product/2026-09-19-foo.md or notes/style.md), or the HQ export layout <project>/YYYY-MM-DD-<slug>.md. '
+        + 'No absolute path, no "..", no backslash or control character. A note the wall drops is counted and not stored. '
+        + 'deleted: the same kinds of path, for notes that no longer exist. The same safety filters as the nightly export run first; unchanged notes are skipped. '
+        + 'A delete removes only a note this sync previously stored for this workspace. '
+        + `Limits: ${caps.syncItems} items, ${caps.syncItemBytes / 1024} KiB each, ${caps.syncDeleted} deleted paths per batch. A path is at most ${UPLOAD_PATH_LIMITS.pathBytes} bytes.`,
       inputSchema: strict({
-        items: z.array(strict({ path: z.string().min(1).max(200), text: textField(caps.syncItemBytes) })).max(caps.syncItems).optional(),
-        deleted: z.array(z.string().min(1).max(200)).max(caps.syncDeleted).optional(),
+        items: z.array(strict({ path: z.string().min(1).max(UPLOAD_PATH_LIMITS.pathBytes), text: textField(caps.syncItemBytes) })).max(caps.syncItems).optional(),
+        deleted: z.array(z.string().min(1).max(UPLOAD_PATH_LIMITS.pathBytes)).max(caps.syncDeleted).optional(),
       }),
       annotations: { readOnlyHint: false, destructiveHint: true, idempotentHint: true, openWorldHint: false },
     }, async (args) => {
@@ -947,6 +1093,64 @@ export function createZeusiMcpServer(deps: McpDeps, state: McpState = createMcpS
         return writeResult('zeusi_sync_batch', { ...r, workspace: 'personal' }, r.counts.inserted + r.counts.updated);
       } catch (e) {
         return writeFailed('zeusi_sync_batch', e);
+      }
+    });
+
+    // docs/plans/2026-12-01-bulk-import-preview.md KTD1, KTD11: many notes over several calls, each with its path.
+    // A client that can attach only a few file-backed strings per call sends up to four JSONL bundles.
+    const bundle = () => z.string().min(1).max(UPLOAD_BUNDLE_MAX_CHARS);
+    register('zeusi_import_upload', {
+      title: 'Zeusi import upload (your workspace)',
+      description: 'For filling the user\'s OWN workspace with many markdown notes that keep their folders: NOTHING is saved. '
+        + 'Each bundle is JSONL: one JSON object per line, {"path": "<folder/file.md relative to the vault or export root>", "text": "<the note, frontmatter included>"} '
+        + 'and optionally "mtime" (an ISO 8601 day or date-time with offset: the file time, used when the note has no date). Send up to four bundles per call. '
+        + 'The first call (no upload_id) starts an upload and returns its upload_id; pass that upload_id on every later call. Starting a new upload replaces this workspace\'s unfinished one. '
+        + 'Every note runs through the same safety filters as a preview (secrets, credentials, walled content), and the answer gives counts only. '
+        + `When every note is sent, call zeusi_import_preview with the upload_id and show the user that preview. An upload lasts ${UPLOAD_TTL_MS / 3_600_000} hours. `
+        + `Limits: ${Math.round(caps.uploadCallBytes / 1000)} KB of bundles per call, and the whole request must stay under 1 MiB after JSON escaping (keep each call to about 700 KB of notes), `
+        + `${caps.uploadNotes} notes and ${caps.uploadBytes / 1_000_000} MB per upload. Resending a call whose answer was lost adds nothing twice.`,
+      inputSchema: strict({
+        upload_id: z.string().regex(PREVIEW_ID_RE).optional(),
+        bundle: bundle(),
+        bundle_2: bundle().optional(),
+        bundle_3: bundle().optional(),
+        bundle_4: bundle().optional(),
+      }),
+      // The workspace is not written (as for the preview); each call adds to the upload, so it is not idempotent.
+      annotations: { readOnlyHint: true, destructiveHint: false, idempotentHint: false, openWorldHint: false },
+    }, async (args) => {
+      if (!ww.writes) return off('zeusi_import_upload');
+      try {
+        const parts: Array<[string, string | undefined]> = [['bundle', args.bundle], ['bundle_2', args.bundle_2], ['bundle_3', args.bundle_3], ['bundle_4', args.bundle_4]];
+        const bundles = parts.filter((x): x is [string, string] => x[1] !== undefined).map(([name, text]) => ({ name, text }));
+        const r = await ww.writes.upload(ww.caller, bundles, args.upload_id);
+        return writeResult('zeusi_import_upload', r as unknown as Record<string, unknown>, r.this_call.notes);
+      } catch (e) {
+        return writeFailed('zeusi_import_upload', e);
+      }
+    });
+
+    // A vault kept in step with this workspace: the user's own scheduled routine sends the notes that changed (each with its
+    // path below the vault root) and the paths that are gone. Same filters as zeusi_import_upload; no preview step.
+    register('zeusi_vault_upsert', {
+      title: 'Zeusi vault upsert (your workspace)',
+      description: 'For a routine the user set up to keep a notes vault (for example an Obsidian vault) in step with their OWN workspace: add or update notes and remove the ones that are gone, with no preview step. '
+        + 'items: [{ path: "<folder/file.md relative to the vault root>", text: "<the note, frontmatter included>", mtime: optional ISO 8601 day or date-time with offset, used when the note has no date }]. '
+        + 'deleted: vault paths of notes that no longer exist. Every note runs through the same safety filters as zeusi_import_upload (secrets, credentials, walled content); a note unchanged since its last write is skipped, so sending a batch again is safe. '
+        + 'Notes keep their folder (stored at import:<project>/<path>). The answer gives counts only (inserted, updated, unchanged, quarantined, withheld_entries, not_admitted, dropped_by_filter, deleted, deleted_not_found, errors). '
+        + `Limits: ${caps.vaultItems} notes, ${caps.vaultItemBytes / 1024} KiB each and about ${caps.vaultCallBytes / 1000} KB in all, ${caps.vaultDeleted} deleted paths per batch.`,
+      inputSchema: strict({
+        items: z.array(strict({ path: z.string().min(1).max(1024), text: textField(caps.vaultItemBytes), mtime: z.string().min(1).max(40).optional() })).max(caps.vaultItems).optional(),
+        deleted: z.array(z.string().min(1).max(1024)).max(caps.vaultDeleted).optional(),
+      }),
+      annotations: { readOnlyHint: false, destructiveHint: true, idempotentHint: true, openWorldHint: false },
+    }, async (args) => {
+      if (!ww.writes) return off('zeusi_vault_upsert');
+      try {
+        const r = await ww.writes.vaultUpsert(ww.caller, args.items ?? [], args.deleted ?? []);
+        return writeResult('zeusi_vault_upsert', { ...r, workspace: 'personal' }, r.counts.inserted + r.counts.updated);
+      } catch (e) {
+        return writeFailed('zeusi_vault_upsert', e);
       }
     });
   }

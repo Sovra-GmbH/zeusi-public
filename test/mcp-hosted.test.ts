@@ -20,7 +20,7 @@ import { createMcpState, type McpDeps } from '../src/mcp-server.ts';
 import { Authenticator } from '../src/mcp-auth.ts';
 import { createHostedHandler, HSTS_VALUE, type HostedOptions } from '../src/mcp-hosted.ts';
 import { ICON_PNG_BYTES, ICON_SVG_BYTES } from '../src/brand-icons.ts';
-import { ICON_PNG_URL, ICON_SVG_URL, SERVER_DESCRIPTION, SERVER_TITLE, SITE_URL } from '../src/about.ts';
+import { GLAMA_CLAIM_BODY, GLAMA_CLAIM_PATH, ICON_PNG_URL, ICON_SVG_URL, SERVER_DESCRIPTION, SERVER_TITLE, SITE_ICON_PNG_URL, SITE_ICON_SVG_URL, SITE_URL } from '../src/about.ts';
 import { LOG_FIELDS } from '../src/mcp-log.ts';
 import { generateToken, hashSecret, parseToken, verifySecret, withTokenFile, type TokenRow } from '../src/mcp-tokens.ts';
 import { safeMkdtemp } from './helpers/safe-tmp.ts';
@@ -243,7 +243,7 @@ test('hosted R10: a read token lists no write tool, runs zeusi_search and search
     const init = await rpc(h.port, read.token, 'initialize', INIT);
     assert.equal(init.status, 200, init.body);
     const names = result(await rpc(h.port, read.token, 'tools/list')).tools!.map((t) => t.name).sort();
-    assert.deepEqual(names, ['context_for_task', 'onboarding_status', 'prime', 'search', 'startup', 'zeusi_context_for_task', 'zeusi_onboarding_status', 'zeusi_search', 'zeusi_search_feedback', 'zeusi_startup']);
+    assert.deepEqual(names, ['zeusi_context_for_task', 'zeusi_onboarding_status', 'zeusi_search', 'zeusi_search_feedback', 'zeusi_startup']);
     for (const name of ['zeusi_search', 'search']) {
       const r = await callTool(h.port, read.token, name, { query: 'quokka' });
       assert.equal(r.status, 200);
@@ -574,9 +574,63 @@ test('hosted listing: unauthenticated GET/HEAD /favicon.png and /favicon.svg ser
     assert.equal(info['description'], SERVER_DESCRIPTION);
     assert.equal(info['websiteUrl'], SITE_URL);
     assert.deepEqual(info['icons'], [
+      { src: SITE_ICON_PNG_URL, mimeType: 'image/png', sizes: ['512x512'] },
+      { src: SITE_ICON_SVG_URL, mimeType: 'image/svg+xml', sizes: ['any'] },
       { src: ICON_PNG_URL, mimeType: 'image/png', sizes: ['512x512'] },
       { src: ICON_SVG_URL, mimeType: 'image/svg+xml', sizes: ['any'] },
     ]);
+  } finally {
+    await h.close();
+  }
+});
+
+test('hosted listing: unauthenticated GET/HEAD /.well-known/glama.json serves the Glama claim before any auth; POST is 405', async () => {
+  // Missing tokens file: /mcp is 503 not_configured, but the claim file must still be public.
+  const h = await hosted(join(tokensDir(), 'mcp-tokens.json'));
+  const base = `http://127.0.0.1:${h.port}`;
+  const expected = Buffer.from(GLAMA_CLAIM_BODY, 'utf8');
+  try {
+    const get = await fetch(`${base}${GLAMA_CLAIM_PATH}`);
+    assert.equal(get.status, 200);
+    assert.equal(get.redirected, false);
+    assert.equal(get.headers.get('content-type'), 'application/json');
+    assert.equal(get.headers.get('cache-control'), 'public, max-age=86400');
+    assert.equal(get.headers.get('access-control-allow-origin'), '*');
+    assert.equal(get.headers.get('strict-transport-security'), HSTS_VALUE);
+    assert.equal(get.headers.get('www-authenticate'), null);
+    assert.equal(get.headers.get('location'), null);
+    const body = Buffer.from(await get.arrayBuffer());
+    assert.equal(body.toString('utf8'), GLAMA_CLAIM_BODY);
+    assert.equal(Buffer.compare(body, expected), 0);
+    assert.equal(Number(get.headers.get('content-length')), expected.length);
+    assert.deepEqual(JSON.parse(body.toString('utf8')), {
+      $schema: 'https://glama.ai/mcp/schemas/connector.json',
+      claim: 'glama_claim_cmsvQY7PtE8pqTege_FJjFFjX7Mg5w2r',
+    });
+
+    const withQuery = await fetch(`${base}${GLAMA_CLAIM_PATH}?x=1`);
+    assert.equal(withQuery.status, 200);
+    assert.equal(await withQuery.text(), GLAMA_CLAIM_BODY);
+
+    const head = await fetch(`${base}${GLAMA_CLAIM_PATH}`, { method: 'HEAD' });
+    assert.equal(head.status, 200);
+    assert.equal(head.headers.get('content-type'), 'application/json');
+    assert.equal(head.headers.get('content-length'), String(expected.length));
+    assert.equal(head.headers.get('strict-transport-security'), HSTS_VALUE);
+    assert.equal((await head.arrayBuffer()).byteLength, 0);
+
+    const post = await fetch(`${base}${GLAMA_CLAIM_PATH}`, { method: 'POST', body: 'x' });
+    assert.equal(post.status, 405);
+    assert.equal(post.headers.get('allow'), 'GET, HEAD');
+    assert.equal(post.headers.get('strict-transport-security'), HSTS_VALUE);
+
+    assert.equal((await fetch(`${base}/.well-known/`)).status, 404);
+    assert.equal((await fetch(`${base}/.well-known/glama.json/`)).status, 404);
+
+    const mcp = await rpc(h.port, null, 'initialize', INIT);
+    assert.equal(mcp.status, 503);
+    assert.equal(mcp.body, '{"error":"not_configured"}');
+    assert.equal(h.hashes.n, 0);
   } finally {
     await h.close();
   }
@@ -712,7 +766,8 @@ test('hosted prime: a read token lists the new read tools, calls zeusi_context_f
     assert.ok(init.capabilities?.['prompts'] && init.capabilities?.['resources']);
     assert.match(init.instructions ?? '', /start of every task, call zeusi_context_for_task/);
     const names = rpcResult(await rpc(h.port, read.token, 'tools/list')).tools!.map((t) => t.name);
-    for (const n of ['zeusi_context_for_task', 'context_for_task', 'prime']) assert.ok(names.includes(n), n);
+    assert.equal(names.includes('zeusi_context_for_task'), true);
+    for (const n of ['context_for_task', 'prime']) assert.equal(names.includes(n), false, n);
     for (const name of ['zeusi_context_for_task', 'prime', 'context_for_task']) {
       const r = await callTool(h.port, read.token, name, { task: PRIME_TASK });
       assert.equal(r.status, 200, name);
@@ -728,7 +783,9 @@ test('hosted prime: a read token lists the new read tools, calls zeusi_context_f
     assert.match(p.messages![0]!.content.text, /zeusi_context_for_task/);
     // the write token sees the same read tools; none of the new names is write-class
     const wnames = rpcResult(await rpc(h.port, write.token, 'tools/list')).tools!.map((t) => t.name);
-    for (const n of ['zeusi_context_for_task', 'context_for_task', 'prime', 'zeusi_log_decision']) assert.ok(wnames.includes(n), n);
+    assert.ok(wnames.includes('zeusi_context_for_task'));
+    assert.ok(wnames.includes('zeusi_log_decision'));
+    for (const n of ['context_for_task', 'prime', 'log_decision']) assert.equal(wnames.includes(n), false, n);
     assert.deepEqual(h.writes, [], 'nothing connected for writing');
   } finally {
     await h.close();
@@ -748,8 +805,9 @@ test('hosted F4/F5: instructions, zeusi://about and tools/list agree per token c
       assert.match(t, CONTEXT_NOT_PERMISSION_RE, label);
       assert.match(t, NOT_A_GO_RE, label);
     }
+    assert.equal(names.includes('zeusi_log_decision'), canWrite, `${label} lists zeusi_log_decision`);
+    assert.equal(names.includes('log_decision'), false, `${label} hides log_decision alias`);
     for (const n of ['zeusi_log_decision', 'log_decision']) {
-      assert.equal(names.includes(n), canWrite, `${label} lists ${n}`);
       assert.equal(toolNamesIn(about).includes(n), canWrite, `${label} about names ${n}`);
     }
     if (!canWrite) for (const t of [ins, about]) {
@@ -842,7 +900,7 @@ test('hosted prime: the log line for zeusi_context_for_task holds the tool name 
   }
 });
 
-test('hosted prime scope isolation: a reader limited to scope team never sees or counts the product lock', async () => {
+test('hosted prime scope isolation: a reader limited to scope work never sees or counts the product lock', async () => {
   await primeFixtures();
   const read = await mint('read');
   const h = await hosted(await tokensFile([read.row]), { connectRead: asRole(PRIME_ROLE) });
@@ -906,7 +964,8 @@ test('hosted onboarding (PR2 U6): a read bearer lists and calls zeusi_onboarding
   const h = await hosted(await tokensFile([read.row]), { writeService: 'zeusi_decision' });
   try {
     const names = rpcResult(await rpc(h.port, read.token, 'tools/list')).tools!.map((t) => t.name);
-    for (const n of ['zeusi_onboarding_status', 'onboarding_status']) assert.ok(names.includes(n), n);
+    assert.ok(names.includes('zeusi_onboarding_status'));
+    assert.equal(names.includes('onboarding_status'), false);
     for (const n of ['zeusi_onboarding_status', 'onboarding_status']) {
       const r = await callTool(h.port, read.token, n, {});
       assert.equal(r.status, 200, n);
@@ -940,7 +999,7 @@ test('hosted onboarding (PR2 U6): a read bearer lists and calls zeusi_onboarding
   }
 });
 
-test('hosted onboarding scope isolation: a reader limited to scope team does not count the product rows', async () => {
+test('hosted onboarding scope isolation: a reader limited to scope work does not count the product rows', async () => {
   await primeFixtures();
   const read = await mint('read');
   const h = await hosted(await tokensFile([read.row]), { connectRead: asRole(PRIME_ROLE) });
@@ -949,7 +1008,7 @@ test('hosted onboarding scope isolation: a reader limited to scope team does not
     const tape = toolJson(await callTool(h.port, read.token, 'zeusi_onboarding_status', { scope: 'product' }));
     assert.equal((tape['counts'] as Record<string, number>)['decisions'], 0);
     assert.equal(tape['empty'], true);
-    assert.ok(((all['counts'] as Record<string, number>)['decisions'] ?? 0) >= 1, 'the shared park is visible');
+    assert.ok(((all['counts'] as Record<string, number>)['decisions'] ?? 0) >= 1, 'the work park is visible');
   } finally {
     await h.close();
   }

@@ -1,6 +1,6 @@
 // Gap 2 (follow-up 2 of #33): the workspace import carries a strictly valid `standing_locks:`
 // (src/importers/onboard.ts carriedStandingLocks), through the same filters, so an imported note can
-// become a standing rule served by zeusi_startup; the team CLI import never carries it. PGlite, real
+// become a standing rule served by zeusi_startup; the Sovra CLI import never carries it. PGlite, real
 // migrations, real logins, the real hosted /mcp handler. No network.
 import { test, before, after } from 'node:test';
 import assert from 'node:assert/strict';
@@ -14,18 +14,18 @@ import { carriedStandingLocks } from '../src/importers/onboard.ts';
 import { splitNote } from '../src/importers/vault.ts';
 import { callTool, mcpPost, mintStatic, serviceHome, signIn, startTenantHosted, toolJson, type TenantHarness } from './helpers/hosted-tenants.ts';
 import { safeMkdtemp } from './helpers/safe-tmp.ts';
-import { plantTeam, tenantTestDb } from './helpers/tenant-fixture.ts';
+import { plantWork, tenantTestDb } from './helpers/tenant-fixture.ts';
 import { fakeGoogleKey } from './secret-fixtures.ts';
 
 let db: Db;
 let h: TenantHarness;
-let teamRead: string;
+let workRead: string;
 
 before(async () => {
   db = await tenantTestDb({ writer: true });
-  await plantTeam(db);
+  await plantWork(db);
   const read = await mintStatic('read');
-  teamRead = read.token;
+  workRead = read.token;
   h = await startTenantHosted({
     db, home: serviceHome(), limits: { signupPerIp: 50, signupGlobal: 50 }, writer: 'on', tokensRows: [read.row],
     wsLimits: { preview: 100, commit: 100, sync: 50 }, hostedLimits: { perToken: 100_000, global: 100_000 },
@@ -70,7 +70,7 @@ test('carriedStandingLocks: strict, renumbered to the staged locks, never a gues
   ] as Array<[unknown, unknown]>) assert.equal(c(locks, marker), null, JSON.stringify([locks, marker]));
 });
 
-test('the marker is carried ONLY by the workspace import option; the team CLI import stages no standing_locks', async () => {
+test('the marker is carried ONLY by the workspace import option; the Sovra CLI import stages no standing_locks', async () => {
   const dirIn = safeMkdtemp(join(tmpdir(), 'zeusi-standing-'));
   const notes = join(dirIn, 'notes');
   mkdirSync(notes);
@@ -84,17 +84,17 @@ test('the marker is carried ONLY by the workspace import option; the team CLI im
       p.cleanup();
     }
   };
-  const teamFm = await run(undefined);
-  assert.equal(teamFm['standing_locks'], undefined, 'CLI default (the team): not carried');
-  assert.deepEqual(teamFm['locks'], ['SYNTHETIC lock one', 'SYNTHETIC lock two']);
+  const workFm = await run(undefined);
+  assert.equal(workFm['standing_locks'], undefined, 'CLI default (Sovra): not carried');
+  assert.deepEqual(workFm['locks'], ['SYNTHETIC lock one', 'SYNTHETIC lock two']);
   assert.equal((await run(false))['standing_locks'], undefined);
   const ws = await run(true);
   assert.deepEqual(ws['locks'], ['SYNTHETIC lock one', 'SYNTHETIC lock two']);
   assert.deepEqual(ws['standing_locks'], ['2'], 'renumbered: still names "SYNTHETIC lock two"');
 });
 
-test('import -> preview note_lock_rules 1 -> commit -> startup rules 1 (the exact marked lock); the team startup unchanged', async () => {
-  const teamBefore = await call(teamRead, 'zeusi_startup');
+test('import -> preview note_lock_rules 1 -> commit -> startup rules 1 (the exact marked lock); Sovra startup unchanged', async () => {
+  const workBefore = await call(workRead, 'zeusi_startup');
   const u = await signIn(h, 'gh-n35');
   const { preview: p, commit } = await importDocs(u.access, [md(ruleNote(['', 'SYNTHETIC lock A', 'SYNTHETIC lock B'], '[3]'), 'Rules')]);
   assert.equal((p['counts'] as { note_lock_rules: number }).note_lock_rules, 2);
@@ -102,8 +102,8 @@ test('import -> preview note_lock_rules 1 -> commit -> startup rules 1 (the exac
   const st = await call(u.access, 'zeusi_startup');
   assert.equal(rulesTotal(st), 1);
   assert.deepEqual((st['rules'] as Array<{ text: string }>).map((r) => r.text), ['SYNTHETIC lock B']);
-  const teamAfter = await call(teamRead, 'zeusi_startup');
-  assert.deepEqual({ ...teamAfter, generated_at: null }, { ...teamBefore, generated_at: null }, 'the team: same output');
+  const workAfter = await call(workRead, 'zeusi_startup');
+  assert.deepEqual({ ...workAfter, generated_at: null }, { ...workBefore, generated_at: null }, 'Sovra: same output');
 });
 
 test('a standing lock carrying a secret is withheld: the note is refused by the frontmatter check, no rule, nothing stored', async () => {

@@ -17,16 +17,20 @@
 //   authorize   PKCE S256 required (missing, plain or malformed -> refused). The sign-in is
 //               bound to the browser by a __Host- cookie; GitHub (src/mcp-oauth-github.ts)
 //               proves who it is. Open sign-up (docs/plans/2026-11-18-open-signup-workspaces-plan.md):
-//               a operator member reaches the team workspace; every other GitHub identity gets its
+//               every GitHub identity that is not a Sovra member gets its
 //               own personal workspace (src/tenants.ts), created on first sign-in (limited per IP,
 //               globally and in total) and reused by GitHub user id; then a Zeusi consent screen.
+//               A Sovra member picks on the consent screen which workspace the app may use: the Sovra
+//               workspace, or their own personal workspace through that same path
+//               (docs/plans/2026-11-22-oauth-workspace-chooser.md: two required radios, the last pick
+//               preselected, nothing the first time; the store keeps the kind, src/mcp-oauth-store.ts).
 //               Each outcome is audited (src/signin-audit.ts). Deny issues nothing. Codes are
 //               one-time, 5 minutes, memory only; a replayed code revokes the grant it produced.
 //   tokens      class "read" and bound to the one workspace decided at sign-in (src/mcp-oauth-store.ts
 //               tenant). Scope zeusi.read; a PERSONAL grant signed in while this server has workspace
 //               writes on also gets zeusi.workspace_write: write into that same workspace only, after a
 //               preview (docs/plans/2026-11-18-workspace-write-import-plan.md KTD1, KTD2). One consent
-//               screen covers both; GitHub scopes are unchanged. the team grants stay read-only.
+//               screen covers both; GitHub scopes are unchanged. Sovra grants stay read-only.
 //               Access 1 h, refresh 30 d rotated on every use (src/mcp-oauth-store.ts).
 //               /token takes application/x-www-form-urlencoded; errors are RFC 6749 codes.
 //   limits      per client IP per minute on every route, plus a global cap on /register; new
@@ -38,12 +42,18 @@
 //               audit). The unwrapped DEK rides on the one-time code (memory only) and is wrapped under
 //               the new tokens at /token (src/mcp-oauth-store.ts session_wraps), rewrapped at refresh.
 //               One attempt per sign-in. Nothing is encrypted by C4. Flag off: no change at all.
+//               Unlock failures (docs/plans/2026-12-04-unlock-failure-diagnostics.md): the unlock page's script posts
+//               why its passkey step failed to /oauth/unlock-report, as fixed values only (src/enroll-audit.ts
+//               unlockDiagnosis): one audit line, at most 3 per sign-in; the sign-in itself is not touched.
+//               Sign-in round 2 (docs/plans/2026-12-04-signin-ux-round-2.md): the unlock page asks the PRF with the form
+//               a passkey app answers (src/mcp-oauth-views.ts CONSENT_SCRIPT); a spent, expired or unbound sign-in gets
+//               the static "This sign-in was already used" page (usedSignin); a refused passkey step names its cause.
 //               WebAuthn (docs/plans/2026-11-19-c4-webauthn-verify.md): a PRF output is used only after the
 //               same POST's attestation (enroll) or assertion (unlock) verified (src/webauthn.ts) against the
 //               challenge of this sign-in, the issuer origin and rpId, UP + UV, the stored key and counter.
 //               Flag `on` + a born-encrypted workspace with no wrap: a passkey is required (no approve without).
 //
-// Never: an authless mode, a token in a URL, client_credentials, a write-class (the team) grant, a
+// Never: an authless mode, a token in a URL, client_credentials, a write-class (Sovra) grant, a
 // write grant for any workspace but the signer's own, a token / code / verifier / GitHub secret in
 // a log line or an HTML page; a DEK, PRF output or recovery code in a log line, a file or a page (the
 // recovery code is shown once, on the enrollment page only).
@@ -58,14 +68,17 @@ import { ICON_PNG_PATH, SITE_URL } from './about.ts';
 import { readBody } from './http-body.ts';
 import type { AuthPrincipal } from './mcp-auth.ts';
 import type { ErrorClass } from './mcp-log.ts';
-import { githubAuthorizeUrl, isOperatorMember, liveGithubApi, type GithubApi, type GithubIdentity } from './mcp-oauth-github.ts';
-import { CLIENT_ID_RE, grantWritesOwn, newToken, OAuthStore, OAuthStoreError, tenantOf, type IssuedTokens, type OAuthStoreOptions } from './mcp-oauth-store.ts';
+import { githubAuthorizeUrl, isWorkMember, liveGithubApi, type GithubApi, type GithubIdentity } from './mcp-oauth-github.ts';
 import {
-  CONSENT_SCRIPT_HASH, consentPage, deniedPage, errorPage, LOCAL_HANDOFF_HOSTS, recoveryCodePage, recoveryLimitedPage, signupLimitedPage,
-  signupUnavailablePage, type ClientLabel, type ConsentKeysView,
+  CLIENT_ID_RE, grantWritesOwn, newToken, OAuthStore, OAuthStoreError, tenantOf, type IssuedTokens, type OAuthStoreOptions, type WorkspaceKind,
+} from './mcp-oauth-store.ts';
+import {
+  CONSENT_SCRIPT_HASH, consentPage, deniedPage, errorPage, LOCAL_HANDOFF_HOSTS, recoveryCodePage, recoveryLimitedPage, signinUsedPage, signupLimitedPage,
+  signupUnavailablePage, UNLOCK_REPORT_FIELDS, UNLOCK_REPORT_PATH, UNLOCK_REPORTS_PER_TXN, type ClientLabel, type ConsentKeysView, type ConsentPageBase,
 } from './mcp-oauth-views.ts';
-import type { AuditAction, AuditOutcome, AuditSink } from './signin-audit.ts';
-import type { EnrollAuditAction, EnrollAuditOutcome, EnrollAuditSink } from './enroll-audit.ts';
+import { readRouteFor } from './read-route.ts';
+import type { AuditAction, AuditOutcome, AuditSink, TokenAuditOutcome } from './signin-audit.ts';
+import { unlockDiagnosis, type EnrollAuditAction, type EnrollAuditOutcome, type EnrollAuditSink, type UnlockDiagnosis, type UnlockRefusal } from './enroll-audit.ts';
 import { RecoveryAttemptLimiter } from './recovery-limit.ts';
 import type { EncryptionView, KeyWrapKind, PasskeyWrapRow, ProvisionResult, RecoveryWrapRow, StoredWrap, TenantStatus } from './tenants.ts';
 import {
@@ -98,13 +111,15 @@ export const WK_PROTECTED_RESOURCE_MCP = '/.well-known/oauth-protected-resource/
 export const WK_AUTHORIZATION_SERVER = '/.well-known/oauth-authorization-server';
 export const PATHS = {
   authorize: '/authorize', token: '/token', register: '/register', revoke: '/revoke',
-  githubCallback: '/oauth/github/callback', consent: '/oauth/consent',
+  githubCallback: '/oauth/github/callback', consent: '/oauth/consent', unlockReport: UNLOCK_REPORT_PATH,
 } as const;
 export const OAUTH_PATHS: readonly string[] = [WK_PROTECTED_RESOURCE, WK_PROTECTED_RESOURCE_MCP, WK_AUTHORIZATION_SERVER, ...Object.values(PATHS)];
 
 export const TXN_TTL_MS = 10 * 60_000;
 export const CODE_TTL_MS = 5 * 60_000;
 export const MAX_TXNS = 256;
+/** How long a duplicate callback load waits for the first one's GitHub exchange (then it gets the "expired" page). */
+export const CALLBACK_REPLAY_WAIT_MS = 15_000;
 export const MAX_CODES = 256;
 export const MAX_FORM_BYTES = 16 * 1024;
 export const FORM_TIMEOUT_MS = 10_000;
@@ -121,6 +136,8 @@ export interface OAuthLimits {
   registerGlobal: number;
   revoke: number;
   metadata: number;
+  /** Unlock-failure reports (docs/plans/2026-12-04-unlock-failure-diagnostics.md) per client IP per minute. */
+  unlockReport: number;
   /** New personal workspaces per client IP per HOUR. */
   signupPerIp: number;
   /** New personal workspaces per HOUR, all IPs together. */
@@ -128,10 +145,32 @@ export interface OAuthLimits {
 }
 /** Per client IP per minute (registerGlobal: all IPs together); signup*: per hour [estimate values]. */
 export const OAUTH_LIMITS: OAuthLimits = {
-  authorize: 30, callback: 20, consent: 20, token: 60, register: 10, registerGlobal: 30, revoke: 30, metadata: 120,
+  authorize: 30, callback: 20, consent: 20, token: 60, register: 10, registerGlobal: 30, revoke: 30, metadata: 120, unlockReport: 20,
   signupPerIp: 3, signupGlobal: 20,
 };
 export const SIGNUP_WINDOW_MS = 60 * 60_000;
+
+/**
+ * A passkey step whose WebAuthn challenge expired (WEBAUTHN_CHALLENGE_TTL_MS after the page was made; the sign-in itself
+ * lives TXN_TTL_MS) says so, so a passkey that works is not blamed (docs/plans/2026-12-04-signin-ux-round-2.md KTD6).
+ */
+export const PASSKEY_LATE = `The passkey step has to finish within ${WEBAUTHN_CHALLENGE_TTL_MS / 60_000} minutes of opening the page.`;
+/** Follows a refused passkey unlock where the workspace has a recovery code: the way in on the next sign-in. */
+export const RECOVERY_NEXT_TIME = ' You can use your recovery code when you sign in again.';
+/** The server refuses an approve without unlocking on a page that does not offer it (docs/plans/2026-11-19-c4-webauthn-verify.md KTD7); errorPage adds the way on. */
+export const UNLOCK_NEEDED = 'This workspace needs to be unlocked with your passkey or recovery code to finish signing in. Nothing was shared.';
+
+/**
+ * The words of a passkey unlock the server refused (errorPage, KTD6), by cause: the challenge expired (`late`; no recovery
+ * hint, the passkey itself may be fine); a wrap enrolled before WebAuthn verification (`legacy`), which can never unlock by
+ * passkey and which nothing in the product can set up again; any other refusal. Both of the last name the recovery code
+ * when the workspace has one (`recovery`), since this sign-in is spent either way.
+ */
+export function passkeyUnlockRefusal(o: { late: boolean; legacy: boolean; recovery: boolean }): string {
+  if (o.late) return `${PASSKEY_LATE} Nothing was shared.`;
+  const what = o.legacy ? 'This passkey cannot unlock this workspace.' : 'The passkey did not unlock this workspace.';
+  return `${what} Nothing was shared.${o.recovery ? RECOVERY_NEXT_TIME : ''}`;
+}
 
 /** The sign-up side of src/tenants.ts TenantDirectory (injected; tests may fake it). */
 export interface TenantSignup {
@@ -164,6 +203,28 @@ export interface OAuthKeysOptions {
   newDek?: (() => Buffer) | undefined;
 }
 
+/**
+ * The web dashboard's sign-in binding cookie (docs/plans/2026-12-03-memory-dashboard.md KTD1). Its own name, so an MCP
+ * sign-in in flight in the same browser keeps its COOKIE_NAME cookie.
+ */
+export const WEB_SIGNIN_COOKIE = '__Host-zeusi_signin';
+
+/** What the dashboard's sign-in step writes to the sign-in audit (action `web`): its outcome and the workspace it bound. */
+export type WebAudit = (outcome: 'ok' | 'no_workspace' | 'disabled' | 'unavailable', tenantId: string | null) => void;
+
+/**
+ * The signed-in web dashboard (src/dashboard-session.ts, KTD1). The OAuth server runs the SAME GitHub exchange and
+ * identity check as an MCP sign-in, on its one GitHub callback, for a state value that names a web sign-in bound to this
+ * browser (startWebSignin); then it hands over the proven identity and whether it is a Sovra member (isWorkMember).
+ * The dashboard answers the response: its own session cookie, or a static page. It never sees a GitHub token, an OAuth
+ * code or a grant, and nothing here issues one.
+ */
+export interface WebSignin {
+  signedIn(res: ServerResponse, who: GithubIdentity, member: boolean, audit: WebAudit, clear: Record<string, string>): Promise<ErrorClass | null>;
+  /** GitHub was cancelled or did not prove an identity: a static page, nothing minted. */
+  refused(res: ServerResponse, reason: 'cancelled' | 'failed', clear: Record<string, string>): ErrorClass | null;
+}
+
 // ---------------------------------------------------------------------------
 // Pure checks
 
@@ -174,14 +235,51 @@ export interface OAuthKeysOptions {
  * (and is not a loopback app, below) cannot sign in. No custom URL schemes: no client's
  * official docs state one.
  */
-export const EXACT_REDIRECTS: ReadonlyArray<{ uri: string; client: string; doc: string }> = [
+export const EXACT_REDIRECTS: ReadonlyArray<{ uri: string; client: string; doc: string; hops?: readonly string[] }> = [
   { uri: CLAUDE_CALLBACK, client: 'claude.ai / Claude Desktop / Claude mobile', doc: 'https://claude.com/docs/connectors/building/authentication' },
   { uri: CHATGPT_CALLBACK, client: 'ChatGPT (web)', doc: 'https://developers.openai.com/apps-sdk/build/auth' },
-  { uri: 'https://www.cursor.com/agents/mcp/oauth/callback', client: 'Cursor', doc: 'https://cursor.com/docs/context/mcp' },
+  // www.cursor.com answers this callback with a 308 to the apex host (measured 2026-11-23: Location
+  // https://cursor.com/agents/mcp/oauth/callback?...). See formActionSources: without the apex in the consent page's
+  // form-action, Chrome blocks that hop and the code never reaches Cursor.
+  { uri: 'https://www.cursor.com/agents/mcp/oauth/callback', client: 'Cursor', doc: 'https://cursor.com/docs/context/mcp', hops: ['https://cursor.com'] },
   { uri: 'https://vscode.dev/redirect', client: 'VS Code (GitHub Copilot)', doc: 'https://github.com/microsoft/vscode/blob/main/src/vs/base/common/oauth.ts' },
   { uri: 'https://insiders.vscode.dev/redirect', client: 'VS Code Insiders (GitHub Copilot)', doc: 'https://github.com/microsoft/vscode/blob/main/src/vs/base/common/oauth.ts' },
 ];
 const EXACT_SET: ReadonlySet<string> = new Set(EXACT_REDIRECTS.map((e) => e.uri));
+
+/** A bare https origin (scheme + host, no port, path, query or userinfo): the only shape a redirect hop may take. */
+const HOP_ORIGIN_RE = /^https:\/\/[a-z0-9-]+(?:\.[a-z0-9-]+)+$/;
+for (const e of EXACT_REDIRECTS) {
+  for (const h of e.hops ?? []) if (!HOP_ORIGIN_RE.test(h)) throw new Error(`EXACT_REDIRECTS: hop of ${e.client} is not a bare https origin`);
+}
+
+/**
+ * The origins a consent page's CSP `form-action` must allow for the sign-in that ends at `redirectUri`. CSP3
+ * checks form-action on EVERY redirect of a form submission, not only the first: the consent POST answers 302 to
+ * the redirect URI, and when that host forwards again (Cursor: www.cursor.com 308 -> cursor.com) the browser
+ * blocks the next hop unless its origin is listed too. The sign-in then stops on the consent page with the code
+ * never delivered, and a second click finds the single-use sign-in spent ("This sign-in was already used").
+ * So: the redirect URI's own origin plus the known hops of an EXACT_REDIRECTS entry. Loopback redirects have no
+ * hops (a local app answers them itself). One function for every page that posts to /oauth/consent (one-rule).
+ */
+export function formActionSources(redirectUri: string): string[] {
+  const origin = new URL(redirectUri).origin;
+  const entry = EXACT_REDIRECTS.find((e) => e.uri === redirectUri);
+  return [origin, ...(entry?.hops ?? []).filter((h) => h !== origin)];
+}
+
+/**
+ * KTD7 (unlock): must this workspace be unlocked to get a grant? Yes unless its reads take the plain route: a sealed
+ * read needs the session key that only an unlock puts on the grant, and a state the read path refuses gains nothing
+ * from a keyless grant either. One rule with the read path (src/read-route.ts readRouteFor).
+ */
+export function unlockRequired(encState: string): boolean {
+  try {
+    return readRouteFor(encState) !== 'plain';
+  } catch {
+    return true;
+  }
+}
 
 /**
  * Loopback redirects (RFC 8252 7.3) for apps on the user's own computer: http, host exactly
@@ -402,8 +500,9 @@ export interface OAuthServerOptions {
   now?: (() => number) | undefined;
   limits?: Partial<OAuthLimits> | undefined;
   /**
-   * Personal workspaces (open sign-up). Unset: a non-operator identity gets the static "not available"
-   * page (503) and no grant; operator members are unaffected.
+   * Personal workspaces (open sign-up). Unset: a non-Sovra identity gets the static "not available"
+   * page (503) and no grant; a Sovra member still gets the workspace chooser, where only the Sovra
+   * pick works (a personal pick gets that same page).
    */
   tenants?: TenantSignup | undefined;
   /** Sign-in audit (src/signin-audit.ts). Unset: no audit line. */
@@ -415,6 +514,8 @@ export interface OAuthServerOptions {
   workspaceWrite?: boolean | undefined;
   /** C4 workspace keys; unset (flag off): the consent page and every flow are exactly as before. */
   keys?: OAuthKeysOptions | undefined;
+  /** The web dashboard's sign-in (KTD1 of docs/plans/2026-12-03-memory-dashboard.md). Unset: no web sign-in can start. */
+  web?: WebSignin | undefined;
 }
 
 /**
@@ -425,7 +526,7 @@ export interface OAuthServerOptions {
  */
 type KeysOffer =
   | { mode: 'enroll'; prfSalt: Buffer; create: string; get: string; required: boolean; born: boolean; expires: number }
-  | { mode: 'unlock'; recovery: boolean; challenge: string; expires: number };
+  | { mode: 'unlock'; recovery: boolean; challenge: string; required: boolean; expires: number };
 
 interface Txn {
   clientId: string;
@@ -439,7 +540,10 @@ interface Txn {
   stage: 'github' | 'consent' | 'continue';
   subject?: string;
   login?: string;
-  /** The workspace the grant will read, decided by the server at the GitHub callback. */
+  /**
+   * The workspace the grant will read: decided by the server at the GitHub callback for a non-member; for a Sovra
+   * member, chosen on the consent page (`chooser`) and resolved by the server from the kind picked.
+   */
   tenant?: string;
   /** Personal workspace only: it was created by this sign-in. */
   created?: boolean;
@@ -447,6 +551,25 @@ interface Txn {
   keys?: KeysOffer;
   /** C4, stage 'continue' only: the DEK unlocked by the enrollment, waiting for "continue". */
   dek?: UnlockedDek;
+  /** A Sovra member's consent page with the workspace chooser (KTD1): no tenant until the pick. */
+  chooser?: true;
+  /** Chooser only: the member's GitHub user id, from which a personal pick resolves their OWN workspace. */
+  githubId?: number;
+  /** The kind a Sovra member picked; stored as their last pick when the code is issued (KTD6). */
+  pick?: WorkspaceKind;
+}
+
+type SigninAudit = (who: Pick<GithubIdentity, 'id' | 'login'> | null, action: AuditAction, outcome: AuditOutcome, tenantId: string | null) => void;
+
+/**
+ * The radio the chooser checks (docs/plans/2026-11-22-oauth-workspace-chooser.md KTD2): a stored `work` stays `work`; a
+ * stored `personal` only while the member's own workspace is known to be active; anything else (nothing stored, the first
+ * time) checks nothing. A preselected approve never creates a workspace or meets a known dead end.
+ */
+export function chooserPreselect(last: WorkspaceKind | null, personal: 'active' | 'none' | 'unknown'): WorkspaceKind | null {
+  if (last === 'work') return 'work';
+  if (last === 'personal' && personal === 'active') return 'personal';
+  return null;
 }
 
 interface CodeEntry {
@@ -472,6 +595,9 @@ interface ResolvedClient {
 }
 
 type Handled = ErrorClass | null;
+/** The page a GitHub callback answered with, kept to answer a duplicate load of the same URL (never stored on disk). */
+interface CallbackPage { next: string; html: string; formAction: string[]; scripts: string[] }
+interface CallbackReplay { cookieHash: string; codeHash: string; expires: number; page: Promise<CallbackPage | null> }
 
 /** A client-declared name for display: printable ASCII only, trimmed, or null. */
 function displayName(name: string | null): string | null {
@@ -479,6 +605,9 @@ function displayName(name: string | null): string | null {
 }
 
 const NO_STORE = { 'cache-control': 'no-store', pragma: 'no-cache' };
+
+/** The only fields POST /oauth/unlock-report takes: the page's own list (docs/plans/2026-12-04-unlock-failure-diagnostics.md). */
+const REPORT_FIELDS: ReadonlySet<string> = new Set(UNLOCK_REPORT_FIELDS);
 
 function sendJson(res: ServerResponse, status: number, body: unknown, headers: Record<string, string> = {}): void {
   if (res.headersSent) return;
@@ -488,8 +617,10 @@ function sendJson(res: ServerResponse, status: number, body: unknown, headers: R
 
 function sendHtml(res: ServerResponse, status: number, html: string, formAction: string[] = [], extra: Record<string, string> = {}, scripts: string[] = []): void {
   if (res.headersSent) return;
-  // C4 KTD8: a page with the consent script pins it by hash; every other page keeps no script-src.
-  const script = scripts.length > 0 ? `; script-src ${scripts.join(' ')}` : '';
+  // C4 KTD8: a page with the consent script pins it by hash; every other page keeps no script-src. Such a page may also
+  // call its own origin, for the unlock-failure report only (docs/plans/2026-12-04-unlock-failure-diagnostics.md);
+  // every other page keeps every request at default-src 'none'.
+  const script = scripts.length > 0 ? `; script-src ${scripts.join(' ')}; connect-src 'self'` : '';
   res.writeHead(status, {
     ...NO_STORE,
     ...extra,
@@ -555,7 +686,25 @@ export class OAuthServer {
   private readonly signupLimiter = new SlidingWindowLimiter({ windowMs: SIGNUP_WINDOW_MS, maxKeys: 4096 });
   private readonly txns = new Map<string, Txn>();
   private readonly codes = new Map<string, CodeEntry>();
+  /**
+   * A GitHub callback answered once, by its (spent) GitHub state value: the same browser loading the same callback URL
+   * again (an iPhone handing the URL back from the GitHub app, a reload) gets the SAME page back while its next txn is
+   * unused, instead of "expired" (docs/plans/2026-11-23-oauth-callback-duplicate-load.md). Bound to the sign-in's cookie
+   * and to the GitHub code; never a second GitHub exchange, never a new txn. Memory only.
+   */
+  private readonly callbackReplays = new Map<string, CallbackReplay>();
   private readonly cimdCache = new Map<string, { client: CimdClient; expires: number }>();
+  /**
+   * In-flight WEB sign-ins (startWebSignin), by their GitHub state value: bound to this browser by WEB_SIGNIN_COOKIE
+   * (only its HMAC is kept), single use, TXN_TTL_MS. A separate map: an MCP txn can never complete as a web sign-in and
+   * a web txn can never reach the consent page, a code or a grant.
+   */
+  private readonly webTxns = new Map<string, { cookieHash: string; expires: number }>();
+  /**
+   * Unlock-failure reports recorded per sign-in (docs/plans/2026-12-04-unlock-failure-diagnostics.md), by txn id, until
+   * that txn would expire. Kept beside the txn, never in it: a report changes nothing of the sign-in. Memory only.
+   */
+  private readonly unlockReports = new Map<string, { n: number; expires: number }>();
 
   constructor(o: OAuthServerOptions) {
     if (!/^https?:\/\/[a-z0-9.-]+(:[0-9]{1,5})?$/.test(o.issuer)) throw new Error('issuer must be an origin');
@@ -662,6 +811,12 @@ export class OAuthServer {
     for (const [k, v] of this.txns) if (v.expires <= t) this.dropTxn(k);
     for (const [k, v] of this.codes) if (v.expires <= t) this.dropCode(k);
     for (const [k, v] of this.cimdCache) if (v.expires <= t) this.cimdCache.delete(k);
+    for (const [k, v] of this.callbackReplays) if (v.expires <= t) this.callbackReplays.delete(k);
+    for (const [k, v] of this.webTxns) if (v.expires <= t) this.webTxns.delete(k);
+    for (const [k, v] of this.unlockReports) if (v.expires <= t) this.unlockReports.delete(k);
+    while (this.unlockReports.size > MAX_TXNS) this.unlockReports.delete(this.unlockReports.keys().next().value!);
+    while (this.webTxns.size > MAX_TXNS) this.webTxns.delete(this.webTxns.keys().next().value!);
+    while (this.callbackReplays.size > MAX_TXNS) this.callbackReplays.delete(this.callbackReplays.keys().next().value!);
     while (this.txns.size > MAX_TXNS) this.dropTxn(this.txns.keys().next().value!);
     while (this.codes.size > MAX_CODES) this.dropCode(this.codes.keys().next().value!);
     while (this.cimdCache.size > 64) this.cimdCache.delete(this.cimdCache.keys().next().value!);
@@ -782,9 +937,12 @@ export class OAuthServer {
         case PATHS.consent:
           if (this.limited(res, [[`consent:${ip}`, this.limits.consent]])) return 'rate_limited';
           return await this.consent(req, res, ip, requestId);
+        case PATHS.unlockReport:
+          if (this.limited(res, [[`unlockreport:${ip}`, this.limits.unlockReport]])) return 'rate_limited';
+          return await this.unlockReport(req, res, requestId);
         case PATHS.token:
           if (this.limited(res, [[`token:${ip}`, this.limits.token]])) return 'rate_limited';
-          return await this.token(req, res);
+          return await this.token(req, res, requestId);
         case PATHS.register:
           if (this.limited(res, [[`register:${ip}`, this.limits.register], ['register:global', this.limits.registerGlobal]])) return 'rate_limited';
           return await this.register(req, res);
@@ -868,6 +1026,75 @@ export class OAuthServer {
     return safeEqual(this.hmac('cookie', cookie), t.cookieHash) ? t : null;
   }
 
+  /**
+   * The sign-in a POST from a consent page names: its `txn` bound to this browser's cookie (boundTxn) and its `csrf`
+   * the page's CSRF value for that txn (timing-safe). The one check of /oauth/consent and /oauth/unlock-report.
+   */
+  private postedTxn(req: IncomingMessage, f: Map<string, string>): { id: string; t: Txn } | null {
+    const id = f.get('txn');
+    const t = this.boundTxn(req, id);
+    return t && safeEqual(f.get('csrf') ?? '', this.hmac('consent', id!)) ? { id: id!, t } : null;
+  }
+
+  // ---- web dashboard sign-in (docs/plans/2026-12-03-memory-dashboard.md KTD1) ----------------
+
+  /**
+   * GET /app/signin/github (src/dashboard-routes.ts): bind a new web sign-in to this browser (WEB_SIGNIN_COOKIE, its
+   * HMAC kept) and send the browser to GitHub with the same client, scopes and callback as an MCP sign-in. Limited per
+   * client IP like /authorize. Without a web dashboard on this server: 404, nothing set.
+   */
+  async startWebSignin(req: IncomingMessage, res: ServerResponse, ip: string): Promise<Handled> {
+    if (!this.o.web) {
+      if (!res.headersSent) res.writeHead(404).end();
+      return 'bad_request';
+    }
+    if (req.method !== 'GET') {
+      sendHtml(res, 405, errorPage('Unsupported request.'), [], { allow: 'GET' });
+      return 'bad_request';
+    }
+    if (this.limited(res, [[`websignin:${ip}`, this.limits.authorize]])) return 'rate_limited';
+    const txn = randomBytes(32).toString('base64url');
+    const cookie = randomBytes(32).toString('base64url');
+    this.webTxns.set(txn, { cookieHash: this.hmac('web-cookie', cookie), expires: this.now() + TXN_TTL_MS });
+    this.sweep();
+    redirect(res, githubAuthorizeUrl(this.o.githubClientId, `${this.issuer}${PATHS.githubCallback}`, txn), {
+      'set-cookie': `${WEB_SIGNIN_COOKIE}=${cookie}; Path=/; Max-Age=${TXN_TTL_MS / 1000}; HttpOnly; Secure; SameSite=Lax`,
+    });
+    return null;
+  }
+
+  /** Is `txnId` an unexpired web sign-in bound to this browser's WEB_SIGNIN_COOKIE? */
+  private boundWebTxn(req: IncomingMessage, txnId: string | undefined): boolean {
+    if (!this.o.web || !txnId || txnId.length > 64) return false;
+    const w = this.webTxns.get(txnId);
+    const cookie = cookieValue(req, WEB_SIGNIN_COOKIE);
+    if (!w || w.expires <= this.now() || !cookie || cookie.length > 64) return false;
+    return safeEqual(this.hmac('web-cookie', cookie), w.cookieHash);
+  }
+
+  /**
+   * The GitHub callback of a web sign-in: single use (spent before GitHub is called), the same exchange and identity check
+   * as an MCP sign-in, then the dashboard (o.web) decides the workspace and answers. Never a txn, code or grant here.
+   */
+  private async webCallback(res: ServerResponse, txnId: string, q: Map<string, string>, requestId: string | null): Promise<Handled> {
+    this.webTxns.delete(txnId);
+    const web = this.o.web!;
+    const clear = { 'set-cookie': `${WEB_SIGNIN_COOKIE}=; Path=/; Max-Age=0; HttpOnly; Secure; SameSite=Lax` };
+    const audit = this.signinAudit(requestId);
+    const code = q.get('code');
+    if (q.has('error') || !code || code.length > 256) {
+      audit(null, 'web', 'cancelled', null);
+      return web.refused(res, 'cancelled', clear);
+    }
+    const ghToken = await this.o.github.exchange(code, `${this.issuer}${PATHS.githubCallback}`);
+    const who = ghToken ? await this.o.github.identity(ghToken) : null;
+    if (!who) {
+      audit(null, 'web', 'failed', null);
+      return web.refused(res, 'failed', clear);
+    }
+    return web.signedIn(res, who, isWorkMember(who), (outcome, tenantId) => audit(who, 'web', outcome, tenantId), clear);
+  }
+
   // ---- /oauth/github/callback --------------------------------------------
 
   private async githubCallback(req: IncomingMessage, res: ServerResponse, ip: string, requestId: string | null): Promise<Handled> {
@@ -877,18 +1104,55 @@ export class OAuthServer {
     }
     const q = single(new URL(req.url ?? '/', 'http://x').searchParams);
     const txnId = q?.get('state');
+    // The web dashboard's sign-in (KTD1): only a state that names a web txn bound to this browser's web cookie. Every
+    // other state (an MCP sign-in, an unknown or a spent one) takes the unchanged path below.
+    if (q && this.boundWebTxn(req, txnId)) return this.webCallback(res, txnId!, q, requestId);
     const t = q ? this.boundTxn(req, txnId) : null;
     if (!q || !t || t.stage !== 'github') {
-      sendHtml(res, 400, errorPage('This sign-in expired or is not valid.'));
-      return 'bad_request';
+      if (q && txnId && await this.replayCallback(req, res, txnId, q.get('code'))) {
+        this.signinAudit(requestId)(null, 'callback', 'replayed', null);
+        return null;
+      }
+      return this.usedSignin(res, requestId, 'callback', cookieValue(req, COOKIE_NAME) ? 'txn_invalid' : 'no_cookie');
     }
     this.txns.delete(txnId!);
-    const audit = (who: GithubIdentity | null, action: AuditAction, outcome: AuditOutcome, tenantId: string | null) => {
-      try {
-        this.o.audit?.({ requestId, githubId: who?.id ?? null, login: who?.login ?? null, tenantId, action, outcome });
-      } catch { /* the audit never changes a sign-in */ }
-    };
+    const audit = this.signinAudit(requestId);
     const code = q.get('code');
+    // Registered before the GitHub exchange, so a duplicate load that arrives while this one is in flight waits for it.
+    let settle: (p: CallbackPage | null) => void = () => {};
+    if (code && code.length <= 256) {
+      const page = new Promise<CallbackPage | null>((r) => { settle = r; });
+      this.callbackReplays.set(txnId!, { cookieHash: t.cookieHash, codeHash: this.hmac('ghcode', code), expires: this.now() + TXN_TTL_MS, page });
+    }
+    try {
+      return await this.githubCallbackBound(res, t, q, code, ip, audit, (p) => settle(p));
+    } finally {
+      settle(null); // a no-op once a page was captured; otherwise a duplicate gets the plain "expired" page
+    }
+  }
+
+  /**
+   * A duplicate load of a callback that was already answered: true when it re-sent that page. It must carry the same
+   * sign-in cookie and the same GitHub code, and the page's next txn must still be unused (a consent POST spends it).
+   */
+  private async replayCallback(req: IncomingMessage, res: ServerResponse, state: string, code: string | undefined): Promise<boolean> {
+    const r = state.length <= 64 ? this.callbackReplays.get(state) : undefined;
+    const cookie = cookieValue(req, COOKIE_NAME);
+    if (!r || !cookie || cookie.length > 64 || !code || code.length > 256) return false;
+    if (!safeEqual(this.hmac('cookie', cookie), r.cookieHash) || !safeEqual(this.hmac('ghcode', code), r.codeHash)) return false;
+    let timer: NodeJS.Timeout | undefined;
+    const page = await Promise.race([r.page, new Promise<null>((ok) => { timer = setTimeout(() => ok(null), CALLBACK_REPLAY_WAIT_MS); })]);
+    clearTimeout(timer);
+    const next = page ? this.txns.get(page.next) : undefined;
+    // The page's own txn decides: unused, unexpired (TXN_TTL_MS, as the entry), same browser. A spent or swept txn refuses.
+    if (!page || !next || next.stage !== 'consent' || next.expires <= this.now() || !safeEqual(next.cookieHash, r.cookieHash)) return false;
+    sendHtml(res, 200, page.html, page.formAction, {}, page.scripts);
+    return true;
+  }
+
+  private async githubCallbackBound(
+    res: ServerResponse, t: Txn, q: Map<string, string>, code: string | undefined | null, ip: string, audit: SigninAudit, capture: (p: CallbackPage) => void,
+  ): Promise<Handled> {
     if (q.has('error') || !code || code.length > 256) {
       audit(null, 'error', 'cancelled', null);
       this.redirectWith(res, t.redirectUri, { error: 'access_denied', error_description: 'GitHub sign-in was cancelled', state: t.state });
@@ -901,39 +1165,104 @@ export class OAuthServer {
       sendHtml(res, 502, errorPage('GitHub sign-in did not complete.'));
       return 'unauthorized';
     }
-    let tenant: string;
-    let created = false;
-    if (isOperatorMember(who)) {
-      tenant = WORK_TENANT;
-      audit(who, 'signin', 'ok', tenant);
-    } else {
-      const w = await this.personalWorkspace(res, who, ip, audit);
-      if (typeof w === 'string' || w === null) return w;
-      tenant = w.tenantId;
-      created = w.created;
-      if (!created) await this.ensureWriter(tenant);
-    }
+    // docs/plans/2026-11-22-oauth-workspace-chooser.md KTD1: a Sovra member picks the workspace on the consent page.
+    if (isWorkMember(who)) return this.memberChooser(res, t, who, capture);
+    const w = await this.personalWorkspace(res, who, ip, audit);
+    if (typeof w === 'string' || w === null) return w;
+    if (!w.created) await this.ensureWriter(w.tenantId);
+    const offer = await this.keysOffer(w.tenantId, who.login);
+    return this.consentFor(res, { ...t, subject: `github:${who.id}`, login: who.login, tenant: w.tenantId, created: w.created }, offer, capture);
+  }
+
+  /**
+   * docs/plans/2026-12-04-signin-ux-round-2.md KTD4: the one answer to a sign-in this browser can no longer use (spent,
+   * expired, or not bound to this browser), at the GitHub callback and at the consent POST: its audit line and the static
+   * "This sign-in was already used" page (signinUsedPage), 400 as before. A genuine failure keeps errorPage.
+   */
+  private usedSignin(res: ServerResponse, requestId: string | null, step: 'callback' | 'consent', outcome: 'txn_invalid' | 'no_cookie'): Handled {
+    this.signinAudit(requestId)(null, step, outcome, null);
+    sendHtml(res, 400, signinUsedPage());
+    return 'bad_request';
+  }
+
+  /** KTD10: the sign-in audit of one request (src/signin-audit.ts), for the callback and the chooser's pick alike. */
+  private signinAudit(requestId: string | null): SigninAudit {
+    return (who, action, outcome, tenantId) => {
+      try {
+        this.o.audit?.({ requestId, githubId: who?.id ?? null, login: who?.login ?? null, tenantId, action, outcome });
+      } catch { /* the audit never changes a sign-in */ }
+    };
+  }
+
+  /** KTD5: what every consent page shows of the sign-in, for the page whose txn is `txn` (with its CSRF value). */
+  private pageBase(t: Txn, txn: string, login: string): ConsentPageBase {
+    const target = new URL(t.redirectUri);
+    return {
+      clientLabel: t.clientLabel, redirectHost: target.host, local: target.protocol === 'http:' || LOCAL_HANDOFF_HOSTS.has(target.host), login,
+      loopback: isLoopbackRedirect(t.redirectUri),
+      txn, csrf: this.hmac('consent', txn),
+    };
+  }
+
+  /**
+   * The consent page of a personal workspace (KTD5; the one renderer for a non-member at the callback and for a Sovra
+   * member's personal pick): the sign-in is re-keyed (a new txn and CSRF, so an earlier value is useless from here on)
+   * and waits at stage `consent` with the passkey offer, if any. The cookie stays: it binds the next POST.
+   */
+  private consentFor(res: ServerResponse, t: Txn, offer: { offer: KeysOffer; view: ConsentKeysView } | null, capture?: (p: CallbackPage) => void): Handled {
+    const next = randomBytes(32).toString('base64url');
+    this.txns.set(next, { ...t, stage: 'consent', expires: this.now() + TXN_TTL_MS, ...(offer ? { keys: offer.offer } : {}) });
+    const page: CallbackPage = {
+      next,
+      html: consentPage({
+        ...this.pageBase(t, next, t.login!),
+        personal: { created: t.created === true, write: this.o.workspaceWrite === true },
+        ...(offer ? { keys: offer.view } : {}),
+      }),
+      formAction: formActionSources(t.redirectUri), scripts: offer ? [CONSENT_SCRIPT_HASH] : [],
+    };
+    capture?.(page);
+    sendHtml(res, 200, page.html, page.formAction, {}, page.scripts);
+    return null;
+  }
+
+  /**
+   * KTD1: a Sovra member's consent page with the workspace chooser. No tenant is bound, nothing is provisioned, no key is
+   * offered and nothing is audited here: the pick on the consent POST decides (consent, chosen). Two best-effort reads
+   * shape the page only: the stored last pick, and whether the member's own workspace exists (lookup; never provision).
+   */
+  private async memberChooser(res: ServerResponse, t: Txn, who: GithubIdentity, capture?: (p: CallbackPage) => void): Promise<Handled> {
+    const subject = `github:${who.id}`;
+    let last: WorkspaceKind | null = null;
+    try {
+      last = this.o.store.workspaceChoice(subject);
+    } catch { /* no preselection */ }
+    let personal: 'active' | 'none' | 'unknown' = 'unknown';
+    try {
+      if (this.o.tenants) {
+        const found = await this.o.tenants.lookup(subject);
+        personal = found === null ? 'none' : found.status === 'active' ? 'active' : 'unknown';
+      }
+    } catch { /* unknown: neither "new, empty" nor a personal preselection */ }
     // Re-key the sign-in so the GitHub state value is useless from here on.
     const next = randomBytes(32).toString('base64url');
-    const offer = await this.keysOffer(tenant, who.login);
-    const consent: Txn = {
-      ...t, stage: 'consent', subject: `github:${who.id}`, login: who.login, tenant, created, expires: this.now() + TXN_TTL_MS,
-      ...(offer ? { keys: offer.offer } : {}),
+    this.txns.set(next, { ...t, stage: 'consent', subject, login: who.login, githubId: who.id, chooser: true, expires: this.now() + TXN_TTL_MS });
+    const page: CallbackPage = {
+      next,
+      html: consentPage({
+        ...this.pageBase(t, next, who.login),
+        chooser: { preselect: chooserPreselect(last, personal), personal, write: this.o.workspaceWrite === true },
+      }),
+      formAction: formActionSources(t.redirectUri), scripts: [],
     };
-    this.txns.set(next, consent);
-    const target = new URL(t.redirectUri);
-    sendHtml(res, 200, consentPage({
-      clientLabel: t.clientLabel, redirectHost: target.host, local: target.protocol === 'http:' || LOCAL_HANDOFF_HOSTS.has(target.host), login: who.login,
-      txn: next, csrf: this.hmac('consent', next),
-      ...(tenant === WORK_TENANT ? {} : { personal: { created, write: this.o.workspaceWrite === true } }),
-      ...(offer ? { keys: offer.view } : {}),
-    }), [target.origin], {}, offer ? [CONSENT_SCRIPT_HASH] : []);
+    capture?.(page);
+    sendHtml(res, 200, page.html, page.formAction, {}, page.scripts);
     return null;
   }
 
   /**
    * C4: the passkey block for a personal workspace while the flag is `enroll` or `on`. Enroll when the workspace
-   * is `off` (or born `on`, C5) with no wrap; unlock when it holds wraps. null (the plain pre-C4 page) for the team, flag off,
+   * is `off` (or born `on`, C5) with no wrap; unlock when it holds wraps. null (the plain pre-C4 page) for Sovra, flag off,
    * an unreachable catalog, or any other state. The PRF salt of an enrollment stays in the server's txn.
    */
   private async keysOffer(tenant: string, login: string): Promise<{ offer: KeysOffer; view: ConsentKeysView } | null> {
@@ -962,10 +1291,14 @@ export class OAuthServer {
       };
     }
     if (v.passkeys.length > 0 || v.recovery > 0) {
+      // KTD7, unlock side: a workspace read on the sealed route (src/read-route.ts readRouteFor) can only be read with
+      // the key this unlock puts on the grant; a grant approved without it answers WORKSPACE_READ_LOCKED to every read,
+      // with no way to recover except signing in again. So no approve without unlocking is offered there.
+      const required = unlockRequired(v.encState);
       return {
-        offer: { mode: 'unlock', recovery: v.recovery > 0, challenge, expires },
+        offer: { mode: 'unlock', recovery: v.recovery > 0, challenge, required, expires },
         view: {
-          mode: 'unlock', rpId, challenge, recovery: v.recovery > 0,
+          mode: 'unlock', rpId, challenge, recovery: v.recovery > 0, required,
           creds: v.passkeys.map((p) => ({ id: p.credentialId.toString('base64url'), salt: p.prfSalt.toString('base64url') })),
         },
       };
@@ -974,14 +1307,14 @@ export class OAuthServer {
   }
 
   /**
-   * Create-or-reuse the personal workspace of a non-operator GitHub identity (keyed by its numeric id).
+   * Create-or-reuse the personal workspace of a GitHub identity (keyed by its numeric id): a non-member at the callback,
+   * or a Sovra member who picked their personal workspace on the chooser (KTD5: the one path for both).
    * Returns the workspace, or the log error class after answering with a static page. A new workspace
    * is counted against the per-IP and global hourly limits BEFORE it is provisioned (fail closed: over
    * a limit nothing is created); a returning identity is not.
    */
   private async personalWorkspace(
-    res: ServerResponse, who: GithubIdentity, ip: string,
-    audit: (who: GithubIdentity | null, action: AuditAction, outcome: AuditOutcome, tenantId: string | null) => void,
+    res: ServerResponse, who: Pick<GithubIdentity, 'id' | 'login'>, ip: string, audit: SigninAudit,
   ): Promise<{ tenantId: string; created: boolean } | Handled> {
     const dir = this.o.tenants;
     if (!dir) {
@@ -1054,15 +1387,13 @@ export class OAuthServer {
     const form = await this.readForm(req, res);
     if (typeof form === 'string') return form;
     const f = form as Map<string, string>;
-    const txnId = f.get('txn');
-    const t = this.boundTxn(req, txnId);
-    const csrf = f.get('csrf') ?? '';
-    if (!t || (t.stage !== 'consent' && t.stage !== 'continue') || !t.subject || !t.login || !t.tenant || !safeEqual(csrf, this.hmac('consent', txnId!))) {
-      sendHtml(res, 400, errorPage('This sign-in expired or is not valid.'));
-      return 'bad_request';
+    const bound = this.postedTxn(req, f);
+    const t = bound?.t;
+    if (!bound || !t || (t.stage !== 'consent' && t.stage !== 'continue') || !t.subject || !t.login || !(t.tenant || t.chooser)) {
+      return this.usedSignin(res, requestId, 'consent', 'txn_invalid');
     }
     // Single use, whatever happens next (C4 KTD11: one unlock attempt per sign-in).
-    this.txns.delete(txnId!);
+    this.txns.delete(bound.id);
     const clear = { 'set-cookie': `${COOKIE_NAME}=; Path=/; Max-Age=0; HttpOnly; Secure; SameSite=Lax` };
     const decision = f.get('decision');
     if (decision !== 'approve') {
@@ -1070,13 +1401,28 @@ export class OAuthServer {
       this.redirectWith(res, t.redirectUri, { error: 'access_denied', error_description: 'the user denied access', state: t.state }, clear);
       return 'unauthorized';
     }
+    const posted = f.get('workspace');
+    if (t.chooser) return this.chosen(res, t, posted, ip, requestId, clear);
+    // docs/plans/2026-11-22-oauth-workspace-chooser.md KTD3: the server refuses what the page does not offer; only a
+    // Sovra member's chooser page has a workspace field (not a non-member's page, a passkey page or a continue page).
+    if (posted !== undefined || !t.tenant) {
+      t.dek?.dek.fill(0);
+      sendHtml(res, 400, errorPage('This sign-in is not valid.'));
+      return 'bad_request';
+    }
     if (t.stage === 'continue') return this.issueCode(res, t, t.dek ?? null, clear);
     const enc = f.get('enc') ?? '';
     if (enc === '') {
-      // KTD7: the server refuses what the page does not offer (approve without a passkey on a required enroll).
+      // KTD7: the server refuses what the page does not offer (approve without a passkey on a required enroll, or
+      // without unlocking a workspace that is read on the sealed route).
       if (t.keys?.mode === 'enroll' && t.keys.required) {
         this.keyAudit(requestId, t.tenant, 'enroll', 'failed');
         sendHtml(res, 400, errorPage('This workspace needs a passkey to finish signing in. Nothing was shared.'), [], clear);
+        return 'unauthorized';
+      }
+      if (t.keys?.mode === 'unlock' && t.keys.required) {
+        this.keyAudit(requestId, t.tenant, 'unlock_passkey', 'failed', null, null, 'not_submitted');
+        sendHtml(res, 400, errorPage(UNLOCK_NEEDED), [], clear);
         return 'unauthorized';
       }
       return this.issueCode(res, t, null, clear);
@@ -1092,6 +1438,42 @@ export class OAuthServer {
     return 'bad_request';
   }
 
+  /**
+   * A Sovra member's approve on the chooser page (docs/plans/2026-11-22-oauth-workspace-chooser.md KTD3-KTD5). Only the
+   * exact kinds `work` and `personal` count; anything else (no pick, another case, a workspace id) issues nothing and
+   * stores nothing. The server resolves the workspace: `work` (read-only, no keys), or the member's OWN personal
+   * workspace from their GitHub id through the same path as a non-member's (limits, audits, writer role, passkey page).
+   */
+  private async chosen(
+    res: ServerResponse, t: Txn, posted: string | undefined, ip: string, requestId: string | null, clear: Record<string, string>,
+  ): Promise<Handled> {
+    if (posted !== 'work' && posted !== 'personal') {
+      sendHtml(res, 400, errorPage('No workspace was chosen. Nothing was shared.'), [], clear);
+      return 'bad_request';
+    }
+    const { chooser: _chooser, githubId: _githubId, ...rest } = t;
+    const who = { id: t.githubId!, login: t.login! };
+    const audit = this.signinAudit(requestId);
+    if (posted === 'work') {
+      audit(who, 'signin', 'ok', WORK_TENANT);
+      return this.issueCode(res, { ...rest, tenant: WORK_TENANT, created: false, pick: 'work' }, null, clear);
+    }
+    const w = await this.personalWorkspace(res, who, ip, audit);
+    if (typeof w === 'string' || w === null) return w;
+    if (!w.created) await this.ensureWriter(w.tenantId);
+    const next: Txn = { ...rest, tenant: w.tenantId, created: w.created, pick: 'personal' };
+    const offer = await this.keysOffer(w.tenantId, who.login);
+    // A1: with a passkey offer the member gets the personal consent page a non-member gets (its own new txn).
+    return offer ? this.consentFor(res, next, offer) : this.issueCode(res, next, null, clear);
+  }
+
+  /** KTD6: store a member's pick, best effort: a failed write never changes the sign-in (no or an older preselection). */
+  private rememberPick(subject: string, kind: WorkspaceKind): void {
+    try {
+      this.o.store.rememberWorkspaceChoice(subject, kind);
+    } catch { /* the code stands */ }
+  }
+
   /** The one-time code for an approved sign-in; `dek` (C4) rides on it in memory until /token. */
   private issueCode(res: ServerResponse, t: Txn, dek: UnlockedDek | null, clear: Record<string, string>): Handled {
     const code = newToken('ac');
@@ -1101,14 +1483,19 @@ export class OAuthServer {
       dek: dek && TENANT_ID_RE.test(t.tenant!) ? dek : null,
     });
     if (dek && !TENANT_ID_RE.test(t.tenant!)) dek.dek.fill(0);
+    // KTD6: the only place a code is minted, so the only place a pick is stored (never on deny, expiry or a refusal).
+    if (t.pick) this.rememberPick(t.subject!, t.pick);
     this.sweep();
     this.redirectWith(res, t.redirectUri, { code, state: t.state }, clear);
     return null;
   }
 
-  private keyAudit(requestId: string | null, tenantId: string, action: EnrollAuditAction, outcome: EnrollAuditOutcome, count: number | null = null): void {
+  private keyAudit(
+    requestId: string | null, tenantId: string, action: EnrollAuditAction, outcome: EnrollAuditOutcome, count: number | null = null,
+    diag: UnlockDiagnosis | null = null, refusal: UnlockRefusal | null = null,
+  ): void {
     try {
-      this.o.keys?.audit?.({ requestId, tenantId, action, outcome, count });
+      this.o.keys?.audit?.({ requestId, tenantId, action, outcome, count, diag, refusal });
     } catch { /* the audit never changes a sign-in */ }
   }
 
@@ -1117,12 +1504,17 @@ export class OAuthServer {
     return { challenge, origin: this.issuer, rpId: new URL(this.issuer).hostname };
   }
 
+  /** The WebAuthn challenges of this page's passkey offer have expired: the one check for verification and for the page's words. */
+  private challengeExpired(offer: KeysOffer): boolean {
+    return this.now() > offer.expires;
+  }
+
   /**
    * KTD2 + KTD4 at enroll: the attestation of create() (challenge `create`), and when the PRF came from the get()
    * fallback, that assertion too (challenge `get`) with the just-attested key and counter. null on any failure.
    */
   private verifiedEnrollment(f: Map<string, string>, cred: Buffer, offer: Extract<KeysOffer, { mode: 'enroll' }>): { publicKey: Buffer; signCount: number } | null {
-    if (this.now() > offer.expires) return null;
+    if (this.challengeExpired(offer)) return null;
     const cdj = b64uBytes(f.get('cdj'), 1, MAX_CLIENT_DATA_BYTES);
     const att = b64uBytes(f.get('att'), 1, MAX_ATTESTATION_BYTES);
     if (!cdj || !att) return null;
@@ -1150,6 +1542,7 @@ export class OAuthServer {
     const tenant = t.tenant!;
     const prf = b64uBytes(f.get('prf'), PRF_BYTES, PRF_BYTES);
     const cred = b64uBytes(f.get('cred'), 1, MAX_CREDENTIAL_ID_BYTES);
+    const late = this.challengeExpired(offer);
     let e: ReturnType<typeof enrollmentWraps>;
     let webauthn: { publicKey: Buffer; signCount: number } | null = null;
     try {
@@ -1160,7 +1553,7 @@ export class OAuthServer {
       e = enrollmentWraps({ tenant, prfOutput: prf, credentialId: cred, prfSalt: offer.prfSalt, newDek: keys.newDek });
     } catch {
       this.keyAudit(requestId, tenant, 'enroll', 'failed');
-      sendHtml(res, 400, errorPage('The passkey step did not complete. Nothing was changed.'));
+      sendHtml(res, 400, errorPage(late ? `${PASSKEY_LATE} Nothing was changed.` : 'The passkey step did not complete. Nothing was changed.'));
       return 'bad_request';
     } finally {
       prf?.fill(0);
@@ -1188,7 +1581,7 @@ export class OAuthServer {
     const next = randomBytes(32).toString('base64url');
     this.txns.set(next, { ...rest, stage: 'continue', dek: { dek: e.dek, keyVersion: e.keyVersion }, expires: this.now() + CODE_TTL_MS });
     this.sweep();
-    sendHtml(res, 200, recoveryCodePage({ code: shown, txn: next, csrf: this.hmac('consent', next), born: offer.born }), [new URL(t.redirectUri).origin]);
+    sendHtml(res, 200, recoveryCodePage({ code: shown, txn: next, csrf: this.hmac('consent', next), born: offer.born, loopback: isLoopbackRedirect(t.redirectUri) }), formActionSources(t.redirectUri));
     return null;
   }
 
@@ -1206,15 +1599,25 @@ export class OAuthServer {
     const prf = b64uBytes(f.get('prf'), PRF_BYTES, PRF_BYTES);
     const cred = b64uBytes(f.get('cred'), 1, MAX_CREDENTIAL_ID_BYTES);
     const a = this.assertionFields(f);
+    const late = this.challengeExpired(offer);
     let u: UnlockedDek | null = null;
     let legacy = false;
+    // The gate that refused (audit only, a name from UNLOCK_REFUSALS; the page's words stay as passkeyUnlockRefusal says).
+    let refusal: UnlockRefusal = 'fields_missing';
     try {
-      if (prf && cred && a && this.now() <= offer.expires) {
+      if (late) refusal = 'late';
+      else if (prf && cred && a) {
         const w = wrapForCredential(await keys.catalog.wrapsFor(tenant, 'passkey'), cred);
-        if (w && (w.webauthnPublicKey === null || w.webauthnSignCount === null)) legacy = true;
-        else if (w && w.webauthnPublicKey && w.webauthnSignCount !== null) {
+        if (!w) refusal = 'no_wrap';
+        else if (w.webauthnPublicKey === null || w.webauthnSignCount === null) { legacy = true; refusal = 'legacy'; }
+        else {
           const v = verifyAssertion({ ...a, publicKey: w.webauthnPublicKey, storedSignCount: w.webauthnSignCount, expected: this.expected(offer.challenge) });
-          if (v.ok && await keys.catalog.advanceSignCount(tenant, cred, w.webauthnSignCount, v.value.signCount)) u = unlockWithPasskey(tenant, w, prf);
+          if (!v.ok) refusal = `verify_${v.reason}`;
+          else if (!(await keys.catalog.advanceSignCount(tenant, cred, w.webauthnSignCount, v.value.signCount))) refusal = 'counter_cas';
+          else {
+            u = unlockWithPasskey(tenant, w, prf);
+            if (!u) refusal = 'unwrap';
+          }
         }
       }
     } catch {
@@ -1225,10 +1628,8 @@ export class OAuthServer {
       prf?.fill(0);
     }
     if (!u) {
-      this.keyAudit(requestId, tenant, 'unlock_passkey', 'failed');
-      sendHtml(res, 400, errorPage(legacy
-        ? 'This passkey has to be set up again before it can unlock this workspace. Use your recovery code instead. Nothing was shared.'
-        : 'The passkey did not unlock this workspace. Nothing was shared.'));
+      this.keyAudit(requestId, tenant, 'unlock_passkey', 'failed', null, null, refusal);
+      sendHtml(res, 400, errorPage(passkeyUnlockRefusal({ late, legacy, recovery: offer.recovery })));
       return 'unauthorized';
     }
     this.keyAudit(requestId, tenant, 'unlock_passkey', 'ok');
@@ -1243,9 +1644,11 @@ export class OAuthServer {
     res: ServerResponse, t: Txn, f: Map<string, string>, keys: OAuthKeysOptions, ip: string, clear: Record<string, string>, requestId: string | null,
   ): Promise<Handled> {
     const tenant = t.tenant!;
+    // The passkey failure the page saw before this submit, if any (its hidden fields): audit only, never a decision.
+    const diag = unlockDiagnosis(f);
     const a = keys.limiter.attempt(tenant, ip);
     if (!a.ok) {
-      this.keyAudit(requestId, tenant, 'unlock_recovery', a.reason === 'limited' ? 'rate_limited' : 'unavailable', a.count);
+      this.keyAudit(requestId, tenant, 'unlock_recovery', a.reason === 'limited' ? 'rate_limited' : 'unavailable', a.count, diag);
       if (a.reason === 'limited') sendHtml(res, 429, recoveryLimitedPage(), [], { 'retry-after': String(a.retryAfter) });
       else sendHtml(res, 503, errorPage('Recovery is not available right now. Nothing was shared.'));
       return a.reason === 'limited' ? 'rate_limited' : 'internal';
@@ -1256,19 +1659,54 @@ export class OAuthServer {
     try {
       if (code) u = unlockWithRecovery(tenant, await keys.catalog.wrapsFor(tenant, 'recovery'), code);
     } catch {
-      this.keyAudit(requestId, tenant, 'unlock_recovery', 'unavailable', a.count);
+      this.keyAudit(requestId, tenant, 'unlock_recovery', 'unavailable', a.count, diag);
       sendHtml(res, 503, errorPage('Recovery is not available right now. Nothing was shared.'));
       return 'internal';
     } finally {
       code?.fill(0);
     }
     if (!u) {
-      this.keyAudit(requestId, tenant, 'unlock_recovery', 'failed', a.count);
+      this.keyAudit(requestId, tenant, 'unlock_recovery', 'failed', a.count, diag);
       sendHtml(res, 400, errorPage('That recovery code did not unlock this workspace. Nothing was shared.'));
       return 'unauthorized';
     }
-    this.keyAudit(requestId, tenant, 'unlock_recovery', 'ok', a.count);
+    this.keyAudit(requestId, tenant, 'unlock_recovery', 'ok', a.count, diag);
     return this.issueCode(res, t, u, clear);
+  }
+
+  // ---- /oauth/unlock-report ----------------------------------------------
+
+  /**
+   * docs/plans/2026-12-04-unlock-failure-diagnostics.md: the unlock page's script reports why its passkey step failed,
+   * so the owner can see it (before: nothing reached the server, the browser's error was dropped). Fields: txn, csrf,
+   * reason, attach, transport and nothing else (any other field, or no reason: refused); the values are read only
+   * through unlockDiagnosis (closed sets; an unknown value becomes other_error / unknown, never the sent string).
+   * It needs this browser's live sign-in at its unlock page (postedTxn: the cookie binding and the CSRF value, as the
+   * consent POST) and changes nothing of it: the txn, its offer and challenge, any code or key stay as they are, and
+   * neither the catalog nor the recovery limiter is asked anything (so it tells nothing about wraps or credentials).
+   * One unlock_passkey `failed` audit line with the reason; at most UNLOCK_REPORTS_PER_TXN per sign-in (then 429),
+   * and per client IP per minute (handle). 204 with no body; every refusal of the sign-in is the same 400.
+   */
+  private async unlockReport(req: IncomingMessage, res: ServerResponse, requestId: string | null): Promise<Handled> {
+    const form = await this.readForm(req, res);
+    if (typeof form === 'string') return form;
+    const f = form as Map<string, string>;
+    const bound = this.postedTxn(req, f);
+    const t = bound?.t;
+    const diag = unlockDiagnosis(f);
+    if (!bound || !t || t.stage !== 'consent' || t.keys?.mode !== 'unlock' || !t.tenant || !diag || [...f.keys()].some((k) => !REPORT_FIELDS.has(k))) {
+      sendJson(res, 400, { error: 'invalid_request' });
+      return 'bad_request';
+    }
+    const seen = this.unlockReports.get(bound.id)?.n ?? 0;
+    if (seen >= UNLOCK_REPORTS_PER_TXN) {
+      sendJson(res, 429, { error: 'rate_limited' });
+      return 'rate_limited';
+    }
+    this.unlockReports.set(bound.id, { n: seen + 1, expires: t.expires });
+    this.keyAudit(requestId, t.tenant, 'unlock_passkey', 'failed', null, diag);
+    if (!res.headersSent) res.writeHead(204, NO_STORE).end();
+    return null;
   }
 
   // ---- /token ------------------------------------------------------------
@@ -1280,13 +1718,32 @@ export class OAuthServer {
     });
   }
 
-  private async token(req: IncomingMessage, res: ServerResponse): Promise<Handled> {
+  /** One sign-in audit line per /token request that is not a refresh: ok, or the one check that refused it (never the code or a token). */
+  private tokenAudit(requestId: string | null, outcome: TokenAuditOutcome, entry?: { login: string; tenant: string } | undefined): void {
+    try {
+      this.o.audit?.({ requestId, githubId: null, login: entry?.login ?? null, tenantId: entry?.tenant ?? null, action: 'token', outcome });
+    } catch { /* the audit never changes a token response */ }
+  }
+
+  private async token(req: IncomingMessage, res: ServerResponse, requestId: string | null = null): Promise<Handled> {
     const form = await this.readForm(req, res);
-    if (typeof form === 'string') return form;
+    if (typeof form === 'string') {
+      // A body the server cannot read (method, content type, size, timeout, a repeated parameter): grant type unknown.
+      this.tokenAudit(requestId, 'invalid_request');
+      return form;
+    }
     const f = form as Map<string, string>;
     const bad = (status: number, error: string, description?: string): Handled => {
       sendJson(res, status, description ? { error, error_description: description } : { error });
       return status === 401 ? 'unauthorized' : 'bad_request';
+    };
+    const grantType = f.get('grant_type');
+    const code = grantType === 'authorization_code';
+    // Every /token request is audited except a refresh (hourly per client, not a sign-in step).
+    const audited = grantType !== 'refresh_token';
+    const badClient = (description?: string): Handled => {
+      if (audited) this.tokenAudit(requestId, 'invalid_client');
+      return bad(401, 'invalid_client', description);
     };
     // Public clients only: client_id in the body (or the Basic user name); a secret is ignored.
     let clientId = f.get('client_id') ?? null;
@@ -1296,25 +1753,30 @@ export class OAuthServer {
       try {
         user = decodeURIComponent(Buffer.from(basic[1]!, 'base64').toString('utf8').split(':')[0] ?? '');
       } catch {
-        return bad(401, 'invalid_client');
+        return badClient();
       }
-      if (clientId !== null && clientId !== user) return bad(401, 'invalid_client');
+      if (clientId !== null && clientId !== user) return badClient();
       clientId = user;
     }
-    if (!clientId || clientId.length > 512) return bad(401, 'invalid_client', 'client_id is required');
+    if (!clientId || clientId.length > 512) return badClient('client_id is required');
     const resource = f.get('resource');
-    if (resource !== undefined && resource !== this.resource) return bad(400, 'invalid_target');
+    if (resource !== undefined && resource !== this.resource) {
+      if (audited) this.tokenAudit(requestId, 'invalid_target');
+      return bad(400, 'invalid_target');
+    }
 
-    const grantType = f.get('grant_type');
-    if (grantType === 'authorization_code') {
-      const code = f.get('code') ?? '';
-      const key = this.hmac('code', code);
+    if (code) {
+      const key = this.hmac('code', f.get('code') ?? '');
       const entry = this.codes.get(key);
-      if (!entry || entry.expires <= this.now()) return bad(400, 'invalid_grant');
+      if (!entry || entry.expires <= this.now()) {
+        this.tokenAudit(requestId, 'unknown_code', entry); // unknown, or expired (every request sweeps expired codes first)
+        return bad(400, 'invalid_grant');
+      }
       if (entry.used) {
         // Replay: the code was already redeemed; revoke what it produced.
         if (entry.grantId) this.o.store.revokeGrant(entry.grantId);
         this.codes.delete(key);
+        this.tokenAudit(requestId, 'replay', entry);
         return bad(400, 'invalid_grant');
       }
       entry.used = true;
@@ -1322,18 +1784,26 @@ export class OAuthServer {
       const dek = entry.dek;
       entry.dek = null;
       try {
-        if (entry.clientId !== clientId || f.get('redirect_uri') !== entry.redirectUri || !pkceVerify(f.get('code_verifier'), entry.challenge)) {
+        const refused: TokenAuditOutcome | null = entry.clientId !== clientId ? 'client_mismatch'
+          : f.get('redirect_uri') !== entry.redirectUri ? 'redirect_mismatch'
+            : !pkceVerify(f.get('code_verifier'), entry.challenge) ? 'pkce_failed'
+              : !this.clientActive(clientId) ? 'client_inactive' : null;
+        if (refused !== null) {
+          this.tokenAudit(requestId, refused, entry);
           return bad(400, 'invalid_grant');
         }
-        if (!this.clientActive(clientId)) return bad(400, 'invalid_grant');
         const tenant = entry.tenant;
         const seal = dek && TENANT_ID_RE.test(tenant)
           ? (grantId: string, access: string, refresh: string) => sealSessionWraps(tenant, grantId, access, refresh, dek.dek, dek.keyVersion)
           : undefined;
         const issued = this.o.store.createGrant({ clientId, subject: entry.subject, login: entry.login, tenant, workspaceWrite: entry.workspaceWrite, seal });
         entry.grantId = issued.grant.grant_id;
+        this.tokenAudit(requestId, 'ok', entry);
         this.tokenResponse(res, issued);
         return null;
+      } catch (e) {
+        this.tokenAudit(requestId, 'failed', entry);
+        throw e;
       } finally {
         dek?.dek.fill(0);
       }
@@ -1349,6 +1819,7 @@ export class OAuthServer {
       this.tokenResponse(res, r);
       return null;
     }
+    this.tokenAudit(requestId, 'unsupported_grant_type');
     return bad(400, 'unsupported_grant_type');
   }
 
@@ -1420,7 +1891,7 @@ export interface OAuthEnvOptions {
   cimdFetch?: CimdFetcher | undefined;
   now?: (() => number) | undefined;
   uid?: number | undefined;
-  /** Personal workspaces (src/tenants.ts); unset: non-operator identities get the "not available" page. */
+  /** Personal workspaces (src/tenants.ts); unset: non-Sovra identities get the "not available" page. */
   tenants?: TenantSignup | undefined;
   audit?: AuditSink | undefined;
   /** Workspace writes on (the writer passed its startup check): personal consents offer them. */
@@ -1436,6 +1907,8 @@ export interface OAuthEnvOptions {
    * workspace and the grant's feedback memo here.
    */
   onSessionEnded?: OAuthStoreOptions['onSessionEnded'];
+  /** The web dashboard's sign-in (src/dashboard-session.ts); unset: no web sign-in. */
+  web?: WebSignin | undefined;
 }
 
 /**
@@ -1460,7 +1933,7 @@ export function oauthFromEnv(env: NodeJS.ProcessEnv, o: OAuthEnvOptions): OAuthS
     state: 'enabled',
     server: new OAuthServer({
       issuer: o.issuer, githubClientId: id, github: o.github ?? liveGithubApi(id, secret), signingKey: key, store,
-      cimdFetch: o.cimdFetch, now: o.now, tenants: o.tenants, audit: o.audit, workspaceWrite: o.workspaceWrite,
+      cimdFetch: o.cimdFetch, now: o.now, tenants: o.tenants, audit: o.audit, workspaceWrite: o.workspaceWrite, web: o.web,
       ...(o.encryption ? {
         keys: {
           mode: o.encryption.mode, catalog: o.encryption.catalog, audit: o.encryption.audit,

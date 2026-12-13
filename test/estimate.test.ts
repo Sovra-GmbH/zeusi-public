@@ -9,7 +9,7 @@ import { parseToml, validateSources } from '../src/sources.ts';
 import { seedWall, SEED_RULES } from '../src/wall.ts';
 import { importVault } from '../src/importers/vault.ts';
 import { chunkMarkdown, embedText, estimateTokens } from '../src/chunking.ts';
-import { estimateReport, formatEstimate, clientcoAdmittedWall, clientcoRuleIds, withClientcoSource, DEFAULT_NOTES_PER_DAY } from '../src/estimate.ts';
+import { estimateReport, formatEstimate, clientAdmittedWall, clientRuleIds, withClientSource, DEFAULT_NOTES_PER_DAY } from '../src/estimate.ts';
 import { HARD_MONTHLY_CAP_USD } from '../src/embed.ts';
 import { safeMkdtemp } from './helpers/safe-tmp.ts';
 
@@ -30,9 +30,9 @@ include = ["Work/**/*.md", "Home.md", "wiki/*.md"]
   return { home, vault, config };
 }
 
-test('ClientCo-named hard rules: none left in the seed wall since 0010 (#3), so nothing is lifted; Plankiva stays', () => {
-  assert.deepEqual(clientcoRuleIds(), [], '0010 already lifted the six ClientCo-named hard rules');
-  const w = clientcoAdmittedWall();
+test('CLIENT-named hard rules: none left in the seed wall since 0010 (#3), so nothing is lifted; Plankiva stays', () => {
+  assert.deepEqual(clientRuleIds(), [], '0010 already lifted the six CLIENT-named hard rules');
+  const w = clientAdmittedWall();
   assert.equal(w.rules.length, SEED_RULES.length);
   assert.ok(w.rules.some((r) => r.pattern === 'plankiva/**'), 'Plankiva rules stay');
   assert.ok(w.rules.some((r) => r.kind === 'term' && r.pattern === 'plankiva'));
@@ -53,7 +53,7 @@ test('the observer sees numbers only, and the token estimate matches the chunker
   for (const o of seen) {
     const json = JSON.stringify(o);
     assert.ok(/^[\d{}[\]":,a-zA-Z_]*$/.test(json), 'numbers and key names only');
-    assert.ok(!/the team|\.md|synthetic/.test(json));
+    assert.ok(!/Sovra|\.md|synthetic/.test(json));
   }
   const total = (seen as Array<{ chunks: Array<{ estTokens: number }> }>).reduce((s, o) => s + o.chunks.length, 0);
   assert.equal(total, r.counts.chunks_written);
@@ -63,13 +63,13 @@ test('the observer sees numbers only, and the token estimate matches the chunker
   assert.ok(chunkMarkdown('# H\n\nx').length === 1);
 });
 
-test('estimate: (a) current wall, (b) ClientCo-admitted upper bound, total with safety factor 2, vs the $5 cap; counts only', async () => {
+test('estimate: (a) current wall, (b) CLIENT-admitted upper bound, total with safety factor 2, vs the $5 cap; counts only', async () => {
   const { config, home } = env();
   const rep = await estimateReport({ config, home });
   assert.ok(rep.base.notes > 0 && rep.base.chunks > 0 && rep.base.estTokens > 0);
-  assert.ok(rep.clientcoExtra.notes >= 1, 'fixture ClientCo/client-alpha.md is admitted by the clientco-admitted profile');
-  assert.ok(rep.clientcoExtra.chunks >= 1);
-  assert.equal(rep.total.estTokens, rep.base.estTokens + rep.clientcoExtra.estTokens);
+  assert.ok(rep.clientExtra.notes >= 1, 'fixture CLIENT/client-alpha.md is admitted by the client-admitted profile');
+  assert.ok(rep.clientExtra.chunks >= 1);
+  assert.equal(rep.total.estTokens, rep.base.estTokens + rep.clientExtra.estTokens);
   assert.ok(Math.abs(rep.totalWithSafety.usd - 2 * rep.total.usd) < 1e-12);
   assert.equal(rep.capUsd, HARD_MONTHLY_CAP_USD);
   assert.equal(rep.steady.notesPerDay, DEFAULT_NOTES_PER_DAY);
@@ -78,13 +78,13 @@ test('estimate: (a) current wall, (b) ClientCo-admitted upper bound, total with 
   assert.match(out, /upper bound/);
   assert.match(out, /safety factor 2/);
   assert.match(out, /\$5\.00/);
-  assert.ok(!/client-alpha|the team\/|\.md|synthetic/.test(out), 'no paths or text in the output');
+  assert.ok(!/client-alpha|Sovra\/|\.md|synthetic/.test(out), 'no paths or text in the output');
 });
 
-test('withClientcoSource adds ClientCo/**/*.md on the same root', () => {
+test('withClientSource adds CLIENT/**/*.md on the same root', () => {
   const { config } = env();
-  const c2 = withClientcoSource(config);
+  const c2 = withClientSource(config);
   assert.equal(c2.sources.length, config.sources.length + 1);
-  assert.deepEqual(c2.sources.at(-1)!.include, ['ClientCo/**/*.md']);
+  assert.deepEqual(c2.sources.at(-1)!.include, ['CLIENT/**/*.md']);
   assert.equal(c2.sources.at(-1)!.root, config.sources[0]!.root);
 });

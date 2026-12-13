@@ -12,11 +12,13 @@ import { InMemoryTransport } from '@modelcontextprotocol/sdk/inMemory.js';
 import { migrate } from '../src/migrate.ts';
 import { pgliteDb } from './pglite-db.ts';
 import { RO_PASSWORD_ENV, type Db } from '../src/db.ts';
-import { search as realSearch, type SearchOptions } from '../src/search.ts';
+import { LEXICAL_ONLY_NOTICE, search as realSearch, type SearchOptions } from '../src/search.ts';
+import { FakeEmbeddingsClient } from '../src/embeddings.ts';
 import { TRANSPORT_ENV, type ServerlessClientLike } from '../src/transport.ts';
 import {
   createZeusiMcpServer, createMcpState, MCP_INSTRUCTIONS, TOOL_NAMES, TOOL_ALIASES, ALL_TOOL_NAMES, WRITE_ROLE, WRITE_ROLES,
   TRANSITIONAL_WRITE_ROLE, DEFAULT_DECISION_DAYS, WORKSPACE_WRITE_TOOL_NAMES,
+  listedToolNames, LIST_ALIASES_ENV, LIST_VAULT_UPSERT_ENV,
   type McpDeps,
 } from '../src/mcp-server.ts';
 import { parseMcpArgs, McpArgsError } from '../src/mcp.ts';
@@ -55,9 +57,12 @@ interface Harness {
   close: () => Promise<void>;
 }
 
+const defaultListed = (canWrite: boolean, workspaceWrites = false) =>
+  listedToolNames({ canWrite, workspaceWrites, listAliases: false, listVaultUpsert: false }).sort();
+const listAllEnv = (): NodeJS.ProcessEnv => ({ HOME: home, [LIST_ALIASES_ENV]: 'on', [LIST_VAULT_UPSERT_ENV]: 'on' });
+
 async function connect(over: Partial<McpDeps> = {}): Promise<Harness> {
   const deps: McpDeps = {
-    env: { HOME: home },
     home,
     readService: 'zeusi_ro',
     connectRead: asRole('zeusi_box_ro'),
@@ -66,6 +71,7 @@ async function connect(over: Partial<McpDeps> = {}): Promise<Harness> {
     feedbackPath: join(home, '.zeusi', 'search-feedback.jsonl'),
     queryLedgerPath: join(home, '.zeusi', 'query-embed-ledger.json'),
     ...over,
+    env: { HOME: home, ...(over.env ?? {}) },
   };
   const server = createZeusiMcpServer(deps, createMcpState());
   const [a, b] = InMemoryTransport.createLinkedPair();
@@ -148,23 +154,39 @@ test('mcp: server instructions tell every client to call zeusi_startup, then zeu
   }
 });
 
-test('mcp: lists the zeusi_* tools plus the aliases startup/search/log_decision/context_for_task/prime; read tools are annotated read-only, the write tool is not', async () => {
-  const h = await connect({ writeService: 'zeusi_decision' });
+test('mcp: tools/list is the canonical tools only by default; aliases stay callable and are listed when ZEUSI_MCP_LIST_ALIASES is on; read tools are annotated read-only, the write tool is not', async () => {
+  const hidden = await connect({ writeService: 'zeusi_decision' });
   try {
-    const { tools } = await h.client.listTools();
-    assert.deepEqual(tools.map((t) => t.name).sort(), [...TOOL_NAMES, 'startup', 'search', 'log_decision', 'context_for_task', 'prime', 'onboarding_status'].sort());
-    assert.deepEqual([...ALL_TOOL_NAMES].sort(), tools.map((t) => t.name).sort());
+    const { tools } = await hidden.client.listTools();
+    assert.deepEqual(tools.map((t) => t.name).sort(), defaultListed(true));
+    for (const alias of Object.keys(TOOL_ALIASES)) assert.equal(tools.some((t) => t.name === alias), false, alias);
     const by = new Map(tools.map((t) => [t.name, t]));
     assert.equal(by.get('zeusi_startup')!.annotations?.readOnlyHint, true);
     assert.equal(by.get('zeusi_search')!.annotations?.readOnlyHint, true);
     assert.equal(by.get('zeusi_log_decision')!.annotations?.readOnlyHint, false);
-    // Each alias has exactly its target's input schema and annotations, and says what it aliases.
+    assert.equal(by.has('search_feedback'), false, 'feedback has no alias');
+  } finally {
+    await hidden.close();
+  }
+  const h = await connect({ writeService: 'zeusi_decision', env: listAllEnv() });
+  try {
+    const { tools } = await h.client.listTools();
+    assert.deepEqual(tools.map((t) => t.name).sort(), [...ALL_TOOL_NAMES].sort());
+    const by = new Map(tools.map((t) => [t.name, t]));
+    // Each alias has exactly its target's input schema and hint annotations, and says what it aliases.
+    // annotations.title follows the alias's own human title, not the target's.
     for (const [alias, target] of Object.entries(TOOL_ALIASES)) {
       assert.deepEqual(by.get(alias)!.inputSchema, by.get(target)!.inputSchema, alias);
-      assert.deepEqual(by.get(alias)!.annotations, by.get(target)!.annotations, alias);
+      const aliasAnn = by.get(alias)!.annotations ?? {};
+      const targetAnn = by.get(target)!.annotations ?? {};
+      const { title: aliasTitle, ...aliasHints } = aliasAnn as { title?: string } & Record<string, unknown>;
+      const { title: targetTitle, ...targetHints } = targetAnn as { title?: string } & Record<string, unknown>;
+      assert.deepEqual(aliasHints, targetHints, alias);
+      assert.equal(aliasTitle, by.get(alias)!.title, alias);
+      assert.equal(targetTitle, by.get(target)!.title, target);
+      assert.equal(by.get(alias)!.title, `${by.get(target)!.title} (alias of ${target})`, alias);
       assert.match(by.get(alias)!.description ?? '', new RegExp(`^Alias of ${target}\\.`));
     }
-    assert.equal(by.has('search_feedback'), false, 'feedback has no alias');
   } finally {
     await h.close();
   }
@@ -174,7 +196,8 @@ test('mcp: lists the zeusi_* tools plus the aliases startup/search/log_decision/
 // that omits one, and MCP reads an omitted destructiveHint or openWorldHint as true. The values follow the handlers:
 // zeusi_search may send the query to the OpenAI embeddings API, and each such call is billed and counted in the
 // local spend ledger (open world, not idempotent); zeusi_search_feedback appends a ledger line per call;
-// zeusi_import_preview keeps a new preview per call; zeusi_sync_batch marks the listed notes deleted.
+// zeusi_import_preview keeps a new preview per call; zeusi_sync_batch marks the listed notes deleted; zeusi_import_upload
+// adds to a server-side upload per call and writes nothing into the workspace (docs/plans/2026-12-01-bulk-import-preview.md KTD11).
 const HINTS = ['readOnlyHint', 'destructiveHint', 'idempotentHint', 'openWorldHint'] as const;
 const TOOL_HINTS: Record<string, Record<(typeof HINTS)[number], boolean>> = {
   zeusi_startup: { readOnlyHint: true, destructiveHint: false, idempotentHint: true, openWorldHint: false },
@@ -186,17 +209,20 @@ const TOOL_HINTS: Record<string, Record<(typeof HINTS)[number], boolean>> = {
   zeusi_import_preview: { readOnlyHint: true, destructiveHint: false, idempotentHint: false, openWorldHint: false },
   zeusi_import_commit: { readOnlyHint: false, destructiveHint: false, idempotentHint: true, openWorldHint: false },
   zeusi_sync_batch: { readOnlyHint: false, destructiveHint: true, idempotentHint: true, openWorldHint: false },
+  // Like the sync: removes the listed notes; the same batch again changes nothing.
+  zeusi_vault_upsert: { readOnlyHint: false, destructiveHint: true, idempotentHint: true, openWorldHint: false },
+  zeusi_import_upload: { readOnlyHint: true, destructiveHint: false, idempotentHint: false, openWorldHint: false },
 };
 
-test('mcp annotations: in every registration mode each listed tool (all 9 zeusi_* tools and every alias) declares all four hints as booleans, with the pinned values; an alias has its target\'s', async () => {
+test('mcp annotations: in every registration mode each listed tool (all 11 zeusi_* tools and every alias) declares all four hints as booleans, with the pinned values; an alias has its target\'s', async () => {
   const tenantRead = async (): Promise<Db> => { throw new Error('tools/list opens no workspace'); };
   const modes: Array<[string, Partial<McpDeps>]> = [
-    ['read-only connector (no write service)', {}],
-    ['read class with a write service', { toolClass: 'read', writeService: 'zeusi_decision' }],
-    ['write service (zeusi_log_decision)', { writeService: 'zeusi_decision' }],
-    ['personal workspace, read grant', { workspace: 'personal', tenantRead }],
+    ['read-only connector (no write service)', { env: listAllEnv() }],
+    ['read class with a write service', { toolClass: 'read', writeService: 'zeusi_decision', env: listAllEnv() }],
+    ['write service (zeusi_log_decision)', { writeService: 'zeusi_decision', env: listAllEnv() }],
+    ['personal workspace, read grant', { workspace: 'personal', tenantRead, env: listAllEnv() }],
     ['personal workspace, write grant (import / sync)', {
-      workspace: 'personal', tenantRead,
+      workspace: 'personal', tenantRead, env: listAllEnv(),
       workspaceWrite: { caller: { tenantId: 'tannotations', grantId: 'gannotations', subject: null, requestId: null }, writes: null },
     }],
   ];
@@ -208,10 +234,19 @@ test('mcp annotations: in every registration mode each listed tool (all 9 zeusi_
       const by = new Map(tools.map((t) => [t.name, t]));
       for (const t of tools) {
         const a = (t.annotations ?? {}) as Record<string, unknown>;
+        assert.equal(typeof t.title, 'string', `${mode}: ${t.name} title`);
+        assert.ok((t.title ?? '').length > 0, `${mode}: ${t.name} title`);
+        assert.equal(a['title'], t.title, `${mode}: ${t.name} annotations.title`);
+        assert.ok(typeof a['readOnlyHint'] === 'boolean' || typeof a['destructiveHint'] === 'boolean', `${mode}: ${t.name} readOnlyHint or destructiveHint`);
         for (const k of HINTS) assert.equal(typeof a[k], 'boolean', `${mode}: ${t.name} ${k}`);
         const target: string = (TOOL_ALIASES as Record<string, string>)[t.name] ?? t.name;
-        assert.deepEqual(t.annotations, TOOL_HINTS[target], `${mode}: ${t.name}`);
-        if (target !== t.name) assert.deepEqual(t.annotations, by.get(target)!.annotations, `${mode}: alias ${t.name} of ${target}`);
+        const { title: _annTitle, ...hints } = a;
+        assert.deepEqual(hints, TOOL_HINTS[target], `${mode}: ${t.name}`);
+        if (target !== t.name) {
+          const { title: _t, ...targetHints } = (by.get(target)!.annotations ?? {}) as Record<string, unknown>;
+          assert.deepEqual(hints, targetHints, `${mode}: alias ${t.name} of ${target}`);
+          assert.equal(t.title, `${by.get(target)!.title} (alias of ${target})`, `${mode}: alias title ${t.name}`);
+        }
         listed.add(t.name);
       }
     } finally {
@@ -221,6 +256,36 @@ test('mcp annotations: in every registration mode each listed tool (all 9 zeusi_
   // Every zeusi_* tool and every alias was listed, and so checked, in at least one mode.
   assert.deepEqual([...listed].sort(), [...ALL_TOOL_NAMES, ...WORKSPACE_WRITE_TOOL_NAMES].sort());
   assert.deepEqual(Object.keys(TOOL_HINTS).sort(), [...TOOL_NAMES, ...WORKSPACE_WRITE_TOOL_NAMES].sort());
+});
+
+test('mcp tools/list: every listed tool has annotations.title equal to its title, and a boolean readOnlyHint or destructiveHint', async () => {
+  const tenantRead = async (): Promise<Db> => { throw new Error('tools/list opens no workspace'); };
+  const modes: Array<[string, Partial<McpDeps>]> = [
+    ['read-only connector (no write service)', { env: listAllEnv() }],
+    ['write service (zeusi_log_decision)', { writeService: 'zeusi_decision', env: listAllEnv() }],
+    ['personal workspace, write grant (import / sync)', {
+      workspace: 'personal', tenantRead, env: listAllEnv(),
+      workspaceWrite: { caller: { tenantId: 'tlistann', grantId: 'glistann', subject: null, requestId: null }, writes: null },
+    }],
+  ];
+  const seen = new Set<string>();
+  for (const [mode, over] of modes) {
+    const h = await connect(over);
+    try {
+      const { tools } = await h.client.listTools();
+      assert.ok(tools.length > 0, mode);
+      for (const t of tools) {
+        const a = (t.annotations ?? {}) as Record<string, unknown>;
+        assert.equal(typeof t.title, 'string', `${mode}: ${t.name}`);
+        assert.equal(a['title'], t.title, `${mode}: ${t.name} annotations.title`);
+        assert.ok(typeof a['readOnlyHint'] === 'boolean' || typeof a['destructiveHint'] === 'boolean', `${mode}: ${t.name} hint`);
+        seen.add(t.name);
+      }
+    } finally {
+      await h.close();
+    }
+  }
+  assert.deepEqual([...seen].sort(), [...ALL_TOOL_NAMES, ...WORKSPACE_WRITE_TOOL_NAMES].sort());
 });
 
 test('mcp aliases: startup / search / log_decision run the same handlers, gates and walls as the zeusi_* tools', async () => {
@@ -363,6 +428,7 @@ test('mcp search: reuses search() (same function, same options) and returns cite
     assert.equal(seen[0]!.query, 'zebrafinch');
     assert.equal(seen[0]!.limit, 5);
     assert.equal(seen[0]!.scope, 'work');
+    assert.equal(seen[0]!.workspace, 'work', 'the notice reason of a Sovra connection');
     const j = jsonOf(r) as { query_id: string; mode: string; hits: Array<Record<string, unknown>>; withheld: number };
     assert.match(j.query_id, /^[0-9a-f-]{36}$/);
     assert.equal(j.mode, 'lexical');
@@ -378,6 +444,27 @@ test('mcp search: reuses search() (same function, same options) and returns cite
   // the default searchFn IS the existing search export
   const { DEFAULT_SEARCH_FN } = await import('../src/mcp-server.ts');
   assert.equal(DEFAULT_SEARCH_FN, realSearch);
+});
+
+test('mcp search notice (Sovra, plain route): no key -> the no-key notice (KTD16); with a key -> no notice. Mutant: the personal notice where the key is missing -> red', async () => {
+  const noKey = await connect();
+  try {
+    const j = jsonOf(await call(noKey, 'zeusi_search', { query: 'zebrafinch' }));
+    assert.equal(j['mode'], 'lexical');
+    assert.equal(j['notice'], LEXICAL_ONLY_NOTICE);
+  } finally {
+    await noKey.close();
+  }
+  // A fresh ledger path: the query embedding is recorded there (the shared ~/.zeusi of this file is left alone).
+  const ledgerPath = join(safeMkdtemp(join(tmpdir(), 'zeusi-mcp-ql-')), 'query-embed-ledger.json');
+  const withKey = await connect({ embeddings: () => new FakeEmbeddingsClient(), queryLedgerPath: ledgerPath });
+  try {
+    const j = jsonOf(await call(withKey, 'zeusi_search', { query: 'zebrafinch' }));
+    assert.equal(j['mode'], 'hybrid');
+    assert.equal(j['notice'], undefined, 'a search that embedded its query carries no notice');
+  } finally {
+    await withKey.close();
+  }
 });
 
 test('mcp search: refused on a write session through the existing search() check', async () => {
@@ -412,7 +499,7 @@ test('mcp log_decision: no write service configured (read-only connector): not l
   const log: string[] = [];
   const h = await connect({ connectWrite: asRole('zeusi_box_rw', log) });
   try {
-    assert.deepEqual((await h.client.listTools()).tools.map((t) => t.name).sort(), ['zeusi_startup', 'zeusi_search', 'zeusi_search_feedback', 'startup', 'search', 'zeusi_context_for_task', 'context_for_task', 'prime', 'zeusi_onboarding_status', 'onboarding_status'].sort());
+    assert.deepEqual((await h.client.listTools()).tools.map((t) => t.name).sort(), defaultListed(false));
     for (const name of ['zeusi_log_decision', 'log_decision']) {
       const r = await call(h, name, decisionArgs()).catch((e: unknown) => ({ isError: true, content: [{ type: 'text', text: String(e) }] }));
       assert.equal(r.isError, true, name);
@@ -885,7 +972,7 @@ test('mcp toolClass read: tools/list has no zeusi_log_decision / log_decision; c
   const h = await connect({ toolClass: 'read', writeService: 'zeusi_decision', connectWrite: asRole('zeusi_box_decision', writes) });
   try {
     const names = (await h.client.listTools()).tools.map((t) => t.name).sort();
-    assert.deepEqual(names, ['zeusi_startup', 'zeusi_search', 'zeusi_search_feedback', 'startup', 'search', 'zeusi_context_for_task', 'context_for_task', 'prime', 'zeusi_onboarding_status', 'onboarding_status'].sort());
+    assert.deepEqual(names, defaultListed(false));
     for (const name of ['zeusi_log_decision', 'log_decision']) {
       const r = await call(h, name, decisionArgs({ source_uri: 'hq:read-class' })).catch((e: unknown) => ({ isError: true, content: [{ type: 'text', text: String(e) }] }));
       assert.equal(r.isError, true, name);
@@ -902,7 +989,7 @@ test('mcp toolClass write without a write service: the write tool is not listed 
   const writes: string[] = [];
   const h = await connect({ toolClass: 'write', connectWrite: asRole('zeusi_box_decision', writes) });
   try {
-    assert.deepEqual((await h.client.listTools()).tools.map((t) => t.name).sort(), ['zeusi_startup', 'zeusi_search', 'zeusi_search_feedback', 'startup', 'search', 'zeusi_context_for_task', 'context_for_task', 'prime', 'zeusi_onboarding_status', 'onboarding_status'].sort());
+    assert.deepEqual((await h.client.listTools()).tools.map((t) => t.name).sort(), defaultListed(false));
     const r = await call(h, 'log_decision', decisionArgs({ source_uri: 'hq:write-no-svc' })).catch((e: unknown) => ({ isError: true, content: [{ type: 'text', text: String(e) }] }));
     assert.equal(r.isError, true);
     assert.deepEqual(writes, []);
@@ -927,12 +1014,18 @@ test('mcp toolClass write + zeusi_box_decision under ZEUSI_TRANSPORT=serverless:
   }
 });
 
-test('mcp toolClass undefined: tools/list equals ALL_TOOL_NAMES exactly with a write service (stdio / --http regression pin)', async () => {
+test('mcp toolClass undefined: tools/list is the canonical tools (no aliases) with a write service; aliases list when ZEUSI_MCP_LIST_ALIASES is on', async () => {
   const h = await connect({ writeService: 'zeusi_decision' });
   try {
-    assert.deepEqual((await h.client.listTools()).tools.map((t) => t.name).sort(), [...ALL_TOOL_NAMES].sort());
+    assert.deepEqual((await h.client.listTools()).tools.map((t) => t.name).sort(), defaultListed(true));
   } finally {
     await h.close();
+  }
+  const shown = await connect({ writeService: 'zeusi_decision', env: listAllEnv() });
+  try {
+    assert.deepEqual((await shown.client.listTools()).tools.map((t) => t.name).sort(), [...ALL_TOOL_NAMES].sort());
+  } finally {
+    await shown.close();
   }
 });
 
@@ -982,7 +1075,7 @@ test('mcp feedback memo binding: a query_id from token aaa is refused for token 
 test('mcp bin args: --hosted defaults (0.0.0.0, 8080, /data), --bind ::, and every forbidden combination; --http stays loopback-only', () => {
   const h = parseMcpArgs(['--hosted']);
   assert.deepEqual(h, {
-    transport: 'hosted', bind: '0.0.0.0', port: 8080, publicHosts: ['mcp.zeusi.dev'], dataDir: '/data',
+    transport: 'hosted', bind: '0.0.0.0', port: 8080, publicHosts: ['mcp.zeusi.dev', 'example.fly.dev'], dataDir: '/data',
     tokensPath: '/data/mcp-tokens.json', workspaceImportDir: '/var/tmp/zeusi-mcp/workspace-import', readService: 'zeusi_ro', days: DEFAULT_DECISION_DAYS,
   });
   assert.equal(parseMcpArgs(['--hosted', '--bind', '::']).bind, '::');

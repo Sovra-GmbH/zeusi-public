@@ -7,7 +7,7 @@
 //   verified, on                           sealed  (the session key is unwrapped only here, lazily)
 //   encrypting, decrypting, decrypted, *   refused (WORKSPACE_CHANGING): nothing is written
 //
-// Every write function takes the route as a parameter and defaults to PLAIN_ROUTE, so the team CLI and
+// Every write function takes the route as a parameter and defaults to PLAIN_ROUTE, so the Sovra CLI and
 // every existing caller are unchanged. No write function reads the state itself (AGENTS.md one-rule).
 //
 // B1 (KTD10): every sealed write transaction takes the workspace index lock

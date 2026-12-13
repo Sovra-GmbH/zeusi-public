@@ -4,7 +4,7 @@
 // stay in src/cli.ts and arrive as dependencies, so every rule here is tested without a process.
 //
 // Gates, in order. Every refusal: exit 2, one `refused` audit line; nothing is read before gate 1 passes.
-//   1. the id      `work` (the reserved workspace), `zeusi` (its schema) and every non-workspace id: constant text.
+//   1. the id      `work` (the Sovra team workspace), `zeusi` (its schema) and every non-workspace id: constant text.
 //   2. the flags   --confirm, --i-took-a-snapshot and --i-know-this-is-main go with --apply only; --apply needs
 //                  --i-took-a-snapshot (the drop cannot be undone: a snapshot or point-in-time restore is the way back).
 //   3. confirm     with --apply: a --confirm that is not exactly the id, or no --confirm and no terminal.
@@ -17,7 +17,7 @@
 //   b. the transaction    TenantDirectory.deleteWorkspace; a failure rolls back, the grants stay revoked: exit 1, re-run.
 //                         A COMMIT that did not complete (outcome unknown): the sweep of c still runs, exit 1, re-run.
 //   c. revokeTenant(id)   again, for a grant minted between a and b; a failure here: exit 1 `partial`, re-run
-// revokeTenant is called with the validated id only (never `team`), and the assistant tokens file is never opened.
+// revokeTenant is called with the validated id only (never `work`), and the assistant tokens file is never opened.
 // Output and audit: the validated id, names derived from it, constant catalog and login names, sanitised table names
 // and numbers. Never a value, a token, a grant id, a subject, a host or a server error text. (A config refusal of the
 // CLI preflight names the service and its file, as for every other command; never a host or a password.)
@@ -72,17 +72,17 @@ export interface WorkspaceDeleteDeps {
   err: (line: string) => void;
 }
 
-const TEAM_SCHEMA = 'zeusi';
+const WORK_SCHEMA = 'zeusi';
 /** src/mcp-oauth-store.ts commit(): the store was held or changed by another writer; a retry is the answer. */
 const STORE_BUSY_RE = /locked by another writer|changed on disk/;
 
 /**
- * Gates 1-3 (KTD2, KTD7, KTD8): a constant refusal, or null. Pure, no I/O. The input is never echoed: only `team` and
+ * Gates 1-3 (KTD2, KTD7, KTD8): a constant refusal, or null. Pure, no I/O. The input is never echoed: only `work` and
  * `zeusi` are named (constants), and a valid id may be.
  */
 export function deleteRefusal(a: Omit<WorkspaceDeleteArgs, 'storePath'>, interactive: boolean): string | null {
-  if (a.tenantId === WORK_TENANT) return 'refused: work is the team workspace; it is never deleted';
-  if (a.tenantId === TEAM_SCHEMA) return 'refused: zeusi is the zeusi schema; it is never deleted';
+  if (a.tenantId === WORK_TENANT) return 'refused: work is the Sovra team workspace; it is never deleted';
+  if (a.tenantId === WORK_SCHEMA) return 'refused: zeusi is the Sovra schema; it is never deleted';
   if (typeof a.tenantId !== 'string' || !TENANT_ID_RE.test(a.tenantId)) return 'refused: not a workspace id (zt_ + 26 base32)';
   if (!a.apply) {
     if (a.confirm !== undefined) return 'refused: --confirm goes with --apply';

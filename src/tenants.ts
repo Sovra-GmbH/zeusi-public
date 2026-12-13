@@ -80,7 +80,7 @@ const PROVISION_LOCK = `hashtext('zeusi.tenants.provision')`;
  *                                   no GitHub login and no name are stored (the catalog holds only a numeric subject).
  *   kind 'human'                    the person who signed in with GitHub and owns the workspace.
  *   org 'work', scope 'work'      inside a workspace these mean "this workspace" (src/workspace-write.ts WS_SCOPE, OD2);
- *                                   the CHECK allows only team | vendor.
+ *                                   the CHECK allows only work | vendor.
  *   source_kind 'manual'            provenance = the provisioning step itself: source_uri WORKSPACE_PERSON_SOURCE_URI,
  *                                   source_ts now(), source_sha256 = sha256(WORKSPACE_PERSON_SOURCE_TEXT), and one
  *                                   ingest_runs row (importer WORKSPACE_PERSON_IMPORTER, host WORKSPACE_PERSON_HOST,
@@ -378,12 +378,12 @@ export class TenantDirectory {
     const login = this.o.adminLogin ?? TENANT_ADMIN_ROLE;
     await resetAndAssertLogin(db, login, 'workspace provisioner');
     try {
-      const r = (await db.query<{ u: string; v: number; power: boolean; team: boolean }>(
+      const r = (await db.query<{ u: string; v: number; power: boolean; work: boolean }>(
         `SELECT session_user::text AS u, current_setting('server_version_num')::int AS v,
                 coalesce((SELECT rolsuper OR rolbypassrls FROM pg_roles WHERE rolname = current_user), true) AS power,
-                CASE WHEN to_regnamespace('zeusi') IS NULL THEN false ELSE has_schema_privilege('zeusi', 'USAGE') END AS team`)).rows[0];
-      if (!r || r.u !== login || r.power || r.team) {
-        throw new TenantError('workspace provisioner session refused (wrong login, too much power, or access to the zeusi schema)');
+                CASE WHEN to_regnamespace('zeusi') IS NULL THEN false ELSE has_schema_privilege('zeusi', 'USAGE') END AS work`)).rows[0];
+      if (!r || r.u !== login || r.power || r.work) {
+        throw new TenantError('workspace provisioner session refused (wrong login, too much power, or access to the Sovra schema)');
       }
       if (Number(r.v) < MIN_SERVER_VERSION_NUM) throw new TenantError('workspaces need PostgreSQL 16 or later');
       return db;
@@ -924,7 +924,7 @@ export class TenantDirectory {
 
   /**
    * Operator delete of ONE personal workspace (CLI `zeusi workspaces delete`; docs/plans/2026-11-20-workspaces-delete.md
-   * KTD1-KTD6). Anything but a workspace id (`team`, `zeusi` and every other name) is refused BEFORE a connection;
+   * KTD1-KTD6). Anything but a workspace id (`work`, `zeusi` and every other name) is refused BEFORE a connection;
    * every identifier below is derived from that validated id only, every value is a bind parameter. As the provisioner
    * (admin(): not superuser, not BYPASSRLS, no USAGE on `zeusi`), which created every object removed here.
    *   dryRun  one READ ONLY transaction, always rolled back: the state only (no advisory lock, no catalog ensure).
@@ -1275,7 +1275,7 @@ function deleteError(e: unknown, what: string): TenantError {
 // ---------------------------------------------------------------------------
 // Router: one fail-closed read session per tool call (request path)
 
-/** Rewrite the zeusi schema to the workspace schema in one SQL text (KTD4). */
+/** Rewrite the Sovra schema to the workspace schema in one SQL text (KTD4). */
 export function translateSql(sql: string, schema: string): string {
   assertTenantId(schema);
   return sql.replace(QUALIFIER_RE, `${schema}.`).replace(/'zeusi'/g, `'${schema}'`);
@@ -1395,12 +1395,12 @@ export class TenantRouter {
       await db.exec(`SET search_path = ${qi(tenantId)}, public`);
       await db.exec('SET default_transaction_read_only = on');
       const v = (await db.query<{
-        cu: string; su: string; power: boolean; own: boolean; team: boolean; ctl: boolean; other: boolean; can_write: boolean;
+        cu: string; su: string; power: boolean; own: boolean; work: boolean; ctl: boolean; other: boolean; can_write: boolean;
       }>(
         `SELECT current_user::text AS cu, session_user::text AS su,
                 coalesce((SELECT rolsuper OR rolbypassrls FROM pg_roles WHERE rolname = current_user), true) AS power,
                 has_schema_privilege($1::text, 'USAGE') AS own,
-                CASE WHEN to_regnamespace('zeusi') IS NULL THEN false ELSE has_schema_privilege('zeusi', 'USAGE') END AS team,
+                CASE WHEN to_regnamespace('zeusi') IS NULL THEN false ELSE has_schema_privilege('zeusi', 'USAGE') END AS work,
                 CASE WHEN to_regnamespace('${CONTROL_SCHEMA}') IS NULL THEN false ELSE has_schema_privilege('${CONTROL_SCHEMA}', 'USAGE') END AS ctl,
                 EXISTS (SELECT 1 FROM pg_namespace n WHERE n.nspname LIKE 'zt\\_%' AND n.nspname <> $1::text AND has_schema_privilege(n.oid, 'USAGE')) AS other,
                 EXISTS (SELECT 1 FROM pg_class c JOIN pg_namespace n ON n.oid = c.relnamespace
@@ -1408,7 +1408,7 @@ export class TenantRouter {
                            AND (has_table_privilege(c.oid, 'INSERT') OR has_table_privilege(c.oid, 'UPDATE')
                              OR has_table_privilege(c.oid, 'DELETE') OR has_table_privilege(c.oid, 'TRUNCATE'))) AS can_write`,
         [tenantId])).rows[0];
-      if (!v || v.cu !== role || v.su !== (this.o.runtimeLogin ?? TENANT_RT_ROLE) || v.power || !v.own || v.team || v.ctl || v.other || v.can_write) {
+      if (!v || v.cu !== role || v.su !== (this.o.runtimeLogin ?? TENANT_RT_ROLE) || v.power || !v.own || v.work || v.ctl || v.other || v.can_write) {
         throw new TenantRefused('workspace session refused (it is not exactly this workspace, read-only)');
       }
       // The caller's close() rolls back and resets before it closes: the workspace role and
@@ -1471,12 +1471,12 @@ export class TenantWriter {
       await db.exec(`SET ROLE ${qi(role)}`);
       await db.exec(`SET search_path = ${qi(tenantId)}, public`);
       const v = (await db.query<{
-        cu: string; su: string; power: boolean; own: boolean; team: boolean; ctl: boolean; other: boolean; outside: boolean;
+        cu: string; su: string; power: boolean; own: boolean; work: boolean; ctl: boolean; other: boolean; outside: boolean;
       }>(
         `SELECT current_user::text AS cu, session_user::text AS su,
                 coalesce((SELECT rolsuper OR rolbypassrls FROM pg_roles WHERE rolname = current_user), true) AS power,
                 has_schema_privilege($1::text, 'USAGE') AS own,
-                CASE WHEN to_regnamespace('zeusi') IS NULL THEN false ELSE has_schema_privilege('zeusi', 'USAGE') END AS team,
+                CASE WHEN to_regnamespace('zeusi') IS NULL THEN false ELSE has_schema_privilege('zeusi', 'USAGE') END AS work,
                 CASE WHEN to_regnamespace('${CONTROL_SCHEMA}') IS NULL THEN false ELSE has_schema_privilege('${CONTROL_SCHEMA}', 'USAGE') END AS ctl,
                 EXISTS (SELECT 1 FROM pg_namespace n WHERE n.nspname LIKE 'zt\\_%' AND n.nspname <> $1::text AND has_schema_privilege(n.oid, 'USAGE')) AS other,
                 EXISTS (SELECT 1 FROM pg_class c JOIN pg_namespace n ON n.oid = c.relnamespace
@@ -1488,7 +1488,7 @@ export class TenantWriter {
                             WHERE p.prosecdef AND n.nspname <> $1::text AND n.nspname NOT IN ('pg_catalog', 'information_schema')
                               AND has_schema_privilege(n.oid, 'USAGE') AND has_function_privilege(p.oid, 'EXECUTE')) AS outside`,
         [tenantId])).rows[0];
-      if (!v || v.cu !== role || v.su !== login || v.power || !v.own || v.team || v.ctl || v.other || v.outside) {
+      if (!v || v.cu !== role || v.su !== login || v.power || !v.own || v.work || v.ctl || v.other || v.outside) {
         throw new TenantRefused('workspace write session refused (it is not exactly this workspace)');
       }
       return schemaTranslatingDb({

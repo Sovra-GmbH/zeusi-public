@@ -58,7 +58,7 @@ before(async () => {
        RETURNING id::int AS id`,
       [o.kind ?? 'go', o.who ?? 'owner', o.ago ?? '1 day', o.words, o.applies ?? [], o.expires ?? null, o.scope ?? 'work', o.uri, run])).rows[0]!.id;
   };
-  await dec('launch', { words: LAUNCH, uri: 'chat:example-thread', applies: ['zeusi', 'zeusi.ai launch'] });
+  await dec('launch', { words: LAUNCH, uri: 'chat:example-thread-b', applies: ['zeusi', 'zeusi.ai launch'] });
   await dec('personal', { words: 'Go for it personal launch quokkabird', uri: 'hq:personal-1', scope: 'personal' });
   await dec('hiddenWho', { words: 'quokkabird ruling by a person the reader cannot see', uri: 'hq:hidden-who', who: 'hidden-person', kind: 'ruling' });
   await dec('northbank', { words: 'Park the export lane for now', uri: 'hq:t-park', scope: 'product', applies: ['northbank-export'], kind: 'park' });
@@ -94,7 +94,7 @@ test('lexical: the exact phrase "Go for it. Launch it boy" hits the decision (ph
   assert.equal(d.who, 'owner');
   assert.equal(d.kind, 'go');
   assert.deepEqual(d.appliesTo, ['zeusi', 'zeusi.ai launch']);
-  assert.equal(d.sourceUri, 'chat:example-thread');
+  assert.equal(d.sourceUri, 'chat:example-thread-b');
   // case and whitespace do not matter for the phrase fallback
   assert.equal((await ro('  go FOR it.   launch IT boy ')).decisions![0]!.decisionId, ids['launch']);
 });
@@ -176,7 +176,7 @@ test('CLI formatSearch: a decisions section in text mode, a `decisions` array in
   const r = await ro('Go for it. Launch it boy');
   const text = formatSearch(r);
   assert.match(text, /decisions \(lexical, current only\): 1 hit\(s\)/);
-  assert.ok(text.includes('chat:example-thread @ '));
+  assert.ok(text.includes('chat:example-thread-b @ '));
   const j = JSON.parse(formatSearch(r, { json: true })) as { decisions: Array<Record<string, unknown>> };
   assert.equal(j.decisions[0]!['type'], 'decision');
   // A result without decisions (an injected search) still formats.
@@ -233,14 +233,14 @@ test('mcp zeusi_search: decision hits carry type, kind, who, said_at, exact_word
     assert.equal(d['type'], 'decision');
     assert.equal(d['exact_words'], LAUNCH);
     assert.equal(d['who'], 'owner');
-    assert.equal(d['source_uri'], 'chat:example-thread');
-    assert.equal(d['cite'], `chat:example-thread @ ${d['source_ts'] as string}`);
+    assert.equal(d['source_uri'], 'chat:example-thread-b');
+    assert.equal(d['cite'], `chat:example-thread-b @ ${d['source_ts'] as string}`);
     assert.ok(!Number.isNaN(Date.parse(d['said_at'] as string)) && !Number.isNaN(Date.parse(d['source_ts'] as string)));
     // chunk hits keep their exact shape
     const chunk = await h.call('zeusi_search', { query: 'launch checklist' });
     assert.deepEqual(Object.keys((chunk.json['hits'] as Array<Record<string, unknown>>)[0]!).sort(), ['heading_path', 'scope', 'score', 'source_ts', 'source_uri', 'text']);
     // feedback accepts a decision hit of that query
-    const fb = await h.call('zeusi_search_feedback', { query_id: json['query_id'], source_uri: 'chat:example-thread', useful: true });
+    const fb = await h.call('zeusi_search_feedback', { query_id: json['query_id'], source_uri: 'chat:example-thread-b', useful: true });
     assert.equal(fb.json['status'], 'recorded');
   } finally {
     await h.close();
@@ -271,7 +271,7 @@ test('mcp zeusi_search in semantic mode (fake embeddings): decisions still retur
     for (const hybrid of [false, true]) {
       const { json } = await h.call('zeusi_search', { query: 'Go for it. Launch it boy', hybrid });
       assert.equal(json['mode'], hybrid ? 'hybrid' : 'vector');
-      assert.equal((json['decisions'] as Array<Record<string, unknown>>)[0]!['source_uri'], 'chat:example-thread');
+      assert.equal((json['decisions'] as Array<Record<string, unknown>>)[0]!['source_uri'], 'chat:example-thread-b');
     }
   } finally {
     await h.close();

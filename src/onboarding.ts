@@ -204,7 +204,7 @@ export const PERSONAL_WORKSPACE_NOTE =
  * `fill`: 'on' = filling is available on this connection (form B); 'reconnect' = this server can fill
  * workspaces but this grant is read-only (upgrade by signing in again); 'off' (default) = form A.
  */
-export function onboardingJson(s: OnboardingStatus, workspace: 'team' | 'personal' = 'team', fill: 'on' | 'reconnect' | 'off' = 'off') {
+export function onboardingJson(s: OnboardingStatus, workspace: 'work' | 'personal' = 'work', fill: 'on' | 'reconnect' | 'off' = 'off') {
   if (workspace === 'personal') {
     const canFill = fill === 'on';
     return {

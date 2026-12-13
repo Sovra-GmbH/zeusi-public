@@ -5,7 +5,8 @@
 // authenticator + recovery code shown once) -> continue -> /token (a write grant with C4 session wraps) -> fills the
 // workspace through /mcp (zeusi_import_preview + zeusi_import_commit, zeusi_sync_batch incl. a deletion) -> reads it
 // back through EVERY read tool. The output equals the same corpus in an `off` workspace (P), compared after deleting
-// query_id and generated_at. §7 item 7 (reads): the canary of a note and of a query is in no stderr line, request
+// query_id and generated_at; zeusi_search's notice is pinned per route instead (no local embedder is wired here, as with
+// ZEUSI_LOCAL_EMBED=off: docs/plans/2026-12-04-local-semantic-personal.md R4). §7 item 7 (reads): the canary of a note and of a query is in no stderr line, request
 // log line, audit line, feedback ledger or file under the data / work roots. PGlite, fake GitHub, TEST secrets only.
 import { test, before, after } from 'node:test';
 import assert from 'node:assert/strict';
@@ -13,6 +14,8 @@ import { readdirSync, readFileSync, statSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { dirname, join } from 'node:path';
 import type { Db } from '../src/db.ts';
+import { MEANING_OFF_NOTICE } from '../src/local-embed-copy.ts';
+import { PERSONAL_LEXICAL_NOTICE } from '../src/search.ts';
 import { TenantDirectory } from '../src/tenants.ts';
 import { openSessionDek, parseRecoveryCode } from '../src/workspace-keys.ts';
 import { CLAUDE_CALLBACK, pkceChallenge } from '../src/mcp-oauth.ts';
@@ -157,7 +160,15 @@ test('flag on, end to end: a new sign-up is born encrypted, enrolls (passkey + r
     const s = await call(v.access, tool, args);
     assert.equal(p.isError, false, `P ${tool}: ${p.text.slice(0, 200)}`);
     assert.equal(s.isError, false, `S ${tool}: ${s.text.slice(0, 200)}`);
-    assert.deepEqual(stable(normalised(s.json)), stable(normalised(p.json)), `${tool} ${JSON.stringify(args)}`);
+    if (tool === 'zeusi_search') {
+      const { notice: pn, ...po } = normalised(p.json) as { notice?: string };
+      const { notice: sn, ...so } = normalised(s.json) as { notice?: string };
+      assert.equal(pn, PERSONAL_LEXICAL_NOTICE, `P ${JSON.stringify(args)}: the plain route's keyword-search sentence, never the no-key one`);
+      assert.equal(sn, MEANING_OFF_NOTICE, `S ${JSON.stringify(args)}`);
+      assert.deepEqual(stable(so), stable(po), `${tool} ${JSON.stringify(args)}`);
+    } else {
+      assert.deepEqual(stable(normalised(s.json)), stable(normalised(p.json)), `${tool} ${JSON.stringify(args)}`);
+    }
     compared++;
   }
   assert.equal(compared, readCalls().length);
@@ -172,7 +183,7 @@ test('flag on, end to end: a new sign-up is born encrypted, enrolls (passkey + r
   assert.equal(fb.isError, false, fb.text);
   const memo = [...h.state.queries.values()].find((m) => m.hashed === true)!;
   assert.ok(memo && memo.texts.length === 0 && ![...memo.uris].some((x) => x.includes('import:')), 'the sealed memo holds keyed hashes, no text (KTD12)');
-  assert.equal((await call(u.access, 'zeusi_search_feedback', { query_id: q.json!['query_id'] as string, source_uri: 'import:team/other.md', useful: true })).isError, true);
+  assert.equal((await call(u.access, 'zeusi_search_feedback', { query_id: q.json!['query_id'] as string, source_uri: 'import:work/other.md', useful: true })).isError, true);
   for (const tool of ['zeusi_startup', 'zeusi_onboarding_status'] as const) assert.equal((await call(u.access, tool)).isError, false);
   assert.equal((await call(u.access, 'zeusi_context_for_task', { task: `work on ${CANARY}` })).isError, false);
 

@@ -34,23 +34,23 @@ before(async () => {
 });
 after(async () => db.close());
 
-test('wall: hard repo rule rejects an plankiva / agent-config-backup PR; a ClientCo PR passes since 0010', async () => {
+test('wall: hard repo rule rejects an plankiva / agent-config-backup PR; a CLIENT PR passes since 0010', async () => {
   const pr = (repo: string, n: number) =>
     db.query(
       `INSERT INTO zeusi.prs (repo, number, title, head_sha, state, gh_updated_at, scope, source_kind, source_uri, source_ts, source_sha256, ingest_run_id)
        VALUES ($1::text, $2::int, 'test', $3, 'open', now(), 'work', 'github_api', 'gh:' || $1::text || '#' || $2::int, now(), decode($4, 'hex'), $5)`,
       [repo, n, HEAD1, SHA, run],
     );
-  assert.equal(await code(pr('example-org/clientco-hedging-engine', 1)), 'ok'); // 0010: ClientCo is admitted
-  assert.equal(await code(pr('clientco-plankiva-tools', 4)), 'ZW001');
-  assert.equal(await code(pr('agent-config-backup-clientco-walled', 2)), 'ZW001'); // bare name normalised to example-org/
+  assert.equal(await code(pr('example-org/client-hedging-engine', 1)), 'ok'); // 0010: CLIENT is admitted
+  assert.equal(await code(pr('client-plankiva-tools', 4)), 'ZW001');
+  assert.equal(await code(pr('agent-config-backup-client-walled', 2)), 'ZW001'); // bare name normalised to example-org/
   assert.equal(await code(pr('ops-console', 3)), 'ok');
 });
 
 test('wall: hard path rules are case-insensitive and cover pnl names', async () => {
   assert.equal(await code(fact('vault:Work/ops/Desk-PnL-notes.md', 'x')), 'ZW001');
-  assert.equal(await code(fact('vault:clientco/Plankiva/clients.md', 'x')), 'ZW001');
-  assert.equal(await code(fact('vault:clientco/clients.md', 'x')), 'ok'); // 0010: ClientCo is admitted
+  assert.equal(await code(fact('vault:client/Plankiva/clients.md', 'x')), 'ZW001');
+  assert.equal(await code(fact('vault:client/clients.md', 'x')), 'ok'); // 0010: CLIENT is admitted
   assert.equal(await code(fact('vault:Work/intake/new.md', 'x')), 'ZW001');
   assert.equal(await code(fact('vault:Work/ops/merge-gate-lock.md#Lock', 'merge gate is opus SAFE')), 'ok');
 });
@@ -163,9 +163,9 @@ test('wall_audit is clean, and flags a hard-matching row forced in as owner', as
   const clean = await db.query(`SELECT * FROM zeusi.wall_audit()`);
   assert.equal(clean.rows.length, 0);
   await db.exec('ALTER TABLE zeusi.facts DISABLE TRIGGER zeusi_90_wall');
-  await fact('vault:ClientCo/plankiva-forced.md', 'forced');
+  await fact('vault:CLIENT/plankiva-forced.md', 'forced');
   await db.exec('ALTER TABLE zeusi.facts ENABLE TRIGGER zeusi_90_wall');
   const dirty = await db.query<{ source_uri: string }>(`SELECT * FROM zeusi.wall_audit()`);
-  assert.ok(dirty.rows.some((r) => r.source_uri === 'vault:ClientCo/plankiva-forced.md'));
-  await db.query(`DELETE FROM zeusi.facts WHERE source_uri = 'vault:ClientCo/plankiva-forced.md'`);
+  assert.ok(dirty.rows.some((r) => r.source_uri === 'vault:CLIENT/plankiva-forced.md'));
+  await db.query(`DELETE FROM zeusi.facts WHERE source_uri = 'vault:CLIENT/plankiva-forced.md'`);
 });

@@ -1,17 +1,17 @@
-// Workspace (tenant) DDL derived from the same migration files as the zeusi schema
+// Workspace (tenant) DDL derived from the same migration files as the Sovra schema
 // (docs/plans/2026-11-18-open-signup-workspaces-plan.md U1, KTD1, KTD3).
 //
 // A personal workspace is one Postgres schema `zt_<26 base32>` next to `zeusi`, read through its own
 // NOLOGIN role `<schema>_r`. Its tables, views, functions, triggers and wall seed rules are those of
 // migrations/0001..NNNN with the schema renamed, minus everything that binds a ROLE:
 //
-//   files dropped      0004_roles.sql, 0005_rls.sql, 0012_decision_write_role.sql (the shared roles,
-//                      the work-scope RLS, the shared write role). They are role bindings, not shape.
+//   files dropped      0004_roles.sql, 0005_rls.sql, 0012_decision_write_role.sql (Sovra roles,
+//                      Sovra scope RLS, the Sovra write role). They are role bindings, not shape.
 //                      0014_catalog_key_wraps.sql (C3): catalog DDL for zeusi_tenants, not shape.
 //   statements dropped GRANT, REVOKE, CREATE / ALTER / DROP POLICY, CREATE / ALTER / DROP ROLE,
 //                      CREATE EXTENSION, ALTER DEFAULT PRIVILEGES, SET / RESET ROLE,
 //                      SET SESSION AUTHORIZATION, anything with OWNER TO, and DO blocks that create
-//                      roles or policies or grant / revoke (0010's work-scope read policy).
+//                      roles or policies or grant / revoke (0010's Sovra read policy).
 //   renamed            every `zeusi.` qualifier (also inside function bodies and format() strings),
 //                      `CREATE SCHEMA IF NOT EXISTS zeusi` and `search_path = pg_catalog, zeusi`.
 //                      Any other bare `zeusi` identifier left in code refuses the whole DDL.
@@ -23,7 +23,7 @@
 //                      TENANT_WRITER_READ_TABLES, the schema's sequences, TENANT_WRITER_FUNCTIONS, and a
 //                      `tenant_write` policy on its RLS tables. Its own schema only.
 //
-// No shared-schema row is copied: the only rows a new workspace gets are the wall seed rules the migration
+// No Sovra row is copied: the only rows a new workspace gets are the wall seed rules the migration
 // files themselves insert (code), in tables the workspace role cannot read.
 //
 // TENANT_ACL_AUDIT_SQL runs in the provisioning transaction after the DDL (src/tenants.ts): any
@@ -35,7 +35,7 @@ import { listMigrations, type MigrationFile } from './migrate.ts';
 
 /** A workspace id is also its schema name: zt_ + 26 lowercase base32 characters (130 random bits). */
 export const TENANT_ID_RE = /^zt_[a-z2-7]{26}$/;
-/** The team workspace: the existing schema `zeusi` and its roles. Never a TENANT_ID_RE value. */
+/** The Sovra workspace: the existing schema `zeusi` and its roles. Never a TENANT_ID_RE value. */
 export const WORK_TENANT = 'work';
 /** A tenant reference on a grant or a principal: `work` or a workspace id. */
 export const TENANT_REF_RE = /^(work|zt_[a-z2-7]{26})$/;
@@ -62,7 +62,7 @@ export function assertTenantId(tenantId: string): void {
 }
 
 /**
- * Migration files that are never part of a workspace: those that only bind the shared roles or the work scope
+ * Migration files that are never part of a workspace: those that only bind Sovra roles or Sovra scope
  * RLS, and 0014, which is catalog DDL for zeusi_tenants (C3, docs/plans/2026-11-18-c3-catalog-enc-state.md).
  */
 export const TENANT_EXCLUDED_FILES: readonly string[] = ['0004_roles.sql', '0005_rls.sql', '0012_decision_write_role.sql', '0014_catalog_key_wraps.sql', '0015_key_wraps_credential_unique.sql', '0016_catalog_rt_enc_state.sql', '0017_key_wraps_webauthn.sql'];
@@ -291,7 +291,7 @@ const CREATE_SCHEMA_RE = /\bCREATE\s+SCHEMA\s+IF\s+NOT\s+EXISTS\s+zeusi(?![\w.])
 const SEARCH_PATH_RE = /(\bsearch_path\s*=\s*pg_catalog\s*,\s*)zeusi(?![\w.])/gi;
 const BARE_RE = /(?<![\w.$])zeusi(?![\w$])/;
 
-/** Rename the zeusi schema to `schema` in one statement (code, strings and function bodies). */
+/** Rename the Sovra schema to `schema` in one statement (code, strings and function bodies). */
 export function renameSchema(stmt: string, schema: string): string {
   assertTenantId(schema);
   return stmt

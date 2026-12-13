@@ -1,7 +1,8 @@
 // One URL everywhere (docs/plans/2026-11-18-tenant-session-reset-first-run-plan.md R9): every
 // user-facing surface in src/, site/ and skills/ names the MCP server only as
 // https://mcp.zeusi.dev/mcp (src/about.ts MCP_URL). Any other MCP endpoint URL, a zeusi.ai/mcp
-// address or a Fly app hostname fails. No fly.dev app hostname is shown to a user or used as a default Host allowlist entry.
+// address or a Fly app hostname fails. The one allowed fly.dev mention is the --public-host
+// default in src/mcp.ts (a Host-header allowlist for DNS-rebinding protection, never shown to a user).
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { readdirSync, readFileSync, statSync } from 'node:fs';
@@ -23,6 +24,8 @@ function files(dir: string): string[] {
 const SCANNED = ['src', 'site', 'skills'].flatMap((d) => files(join(ROOT, d)));
 /** A literal MCP endpoint URL: scheme, a literal host, optional port, path /mcp at its end. */
 const MCP_ENDPOINT = /https?:\/\/[A-Za-z0-9.-]+(?::\d+)?\/mcp(?![\w/-])/g;
+const ALLOWED_FLY_LINE = /^export const DEFAULT_PUBLIC_HOSTS = \['mcp\.zeusi\.dev', 'example\.fly\.dev'\] as const;$/;
+
 test('one URL: the canonical MCP URL is https://mcp.zeusi.dev/mcp and the hosted Host allowlist still serves it', () => {
   assert.equal(MCP_URL, 'https://mcp.zeusi.dev/mcp');
   assert.equal(new URL(MCP_URL).host, DEFAULT_PUBLIC_HOSTS[0]);
@@ -39,7 +42,7 @@ test('one URL: no other MCP endpoint URL, no zeusi.ai/mcp and no fly.dev address
       const at = `${rel}:${i + 1}`;
       for (const m of line.match(MCP_ENDPOINT) ?? []) if (m !== MCP_URL) problems.push(`${at}: other MCP URL ${m}`);
       if (/zeusi\.ai\/mcp/i.test(line)) problems.push(`${at}: zeusi.ai/mcp`);
-      if (/fly\.dev/i.test(line)) problems.push(`${at}: fly.dev`);
+      if (/fly\.dev/i.test(line) && !(rel === join('src', 'mcp.ts') && ALLOWED_FLY_LINE.test(line))) problems.push(`${at}: fly.dev`);
     });
   }
   assert.deepEqual(problems, []);

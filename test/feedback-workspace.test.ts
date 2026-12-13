@@ -1,5 +1,5 @@
 // C2 (docs/plans/2026-11-18-c2-log-disk-hygiene.md KTD1, KTD2): a personal workspace's feedback ledger
-// holds HMAC(K_hash, uri) and a key id, never the uri and never a reason. the team's ledger is unchanged (D4).
+// holds HMAC(K_hash, uri) and a key id, never the uri and never a reason. Sovra's ledger is unchanged (D4).
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { createHash } from 'node:crypto';
@@ -38,9 +38,9 @@ test('workspace ledger line: ts, query_id, uri_hmac, uri_key, useful; no uri, no
 
 test('the hash is stable within a workspace (same key file) and differs across workspaces (own key)', () => {
   const home = safeMkdtemp(join(tmpdir(), 'zeusi-fb-'));
-  const team = join(home, '.zeusi', 'search-feedback.jsonl');
-  const p1 = workspaceFeedbackPath(team, T1);
-  const p2 = workspaceFeedbackPath(team, T2);
+  const work = join(home, '.zeusi', 'search-feedback.jsonl');
+  const p1 = workspaceFeedbackPath(work, T1);
+  const p2 = workspaceFeedbackPath(work, T2);
   recordWorkspaceFeedback(p1, { queryId: QID, sourceUri: URI, useful: true });
   recordWorkspaceFeedback(p1, { queryId: QID, sourceUri: URI, useful: false });
   recordWorkspaceFeedback(p2, { queryId: QID, sourceUri: URI, useful: true });
@@ -49,7 +49,7 @@ test('the hash is stable within a workspace (same key file) and differs across w
   assert.equal(a!['uri_hmac'], b!['uri_hmac']);
   assert.notEqual(a!['uri_hmac'], c!['uri_hmac']);
   assert.equal(a!['uri_hmac'], uriHmac(workspaceUriKey(dirname(p1)), URI), 'recomputable by whoever holds the key file (documented limit)');
-  assert.ok(!existsSync(team), 'nothing in the team ledger');
+  assert.ok(!existsSync(work), 'nothing in the Sovra ledger');
 });
 
 test('a key entry that is not a 32-byte regular file (symlink, wrong size) refuses: nothing recorded', () => {
@@ -74,11 +74,11 @@ test('a key entry that is not a 32-byte regular file (symlink, wrong size) refus
   assert.ok(!existsSync(path2));
 });
 
-test('the team ledger unchanged (D4): source_uri and the optional reason are still written', () => {
+test('Sovra ledger unchanged (D4): source_uri and the optional reason are still written', () => {
   const home = safeMkdtemp(join(tmpdir(), 'zeusi-fb-'));
-  const team = join(home, '.zeusi', 'search-feedback.jsonl');
-  recordFeedback(team, { queryId: QID, sourceUri: 'vault:x.md#c0', useful: true, reason: 'answered it' }, new Date('2026-11-18T10:00:00Z'));
-  assert.deepEqual(lines(team), [{ ts: '2026-11-18T10:00:00.000Z', query_id: QID, source_uri: 'vault:x.md#c0', useful: true, reason: 'answered it' }]);
+  const work = join(home, '.zeusi', 'search-feedback.jsonl');
+  recordFeedback(work, { queryId: QID, sourceUri: 'vault:x.md#c0', useful: true, reason: 'answered it' }, new Date('2026-11-18T10:00:00Z'));
+  assert.deepEqual(lines(work), [{ ts: '2026-11-18T10:00:00.000Z', query_id: QID, source_uri: 'vault:x.md#c0', useful: true, reason: 'answered it' }]);
 });
 
 test('the key file is created whole (temp file + link): no temp file is left, and a second creator reuses the first key', () => {

@@ -9,7 +9,7 @@ import type { Db } from '../src/db.ts';
 import { TENANT_ACL_AUDIT_SQL, tenantRole, tenantWriterRole } from '../src/tenant-ddl.ts';
 import { SESSION_RESET_SQL, TenantDirectory, TenantError, TenantRefused, TenantRouter, TenantWriter, TENANT_WR_ROLE } from '../src/tenants.ts';
 import {
-  asLogin, asOwner, plantInWorkspace, plantTeam, pooledLogin, sessionState, TEAM_MARKER, tenantTestDb, WRITER_OWNER_SQL,
+  asLogin, asOwner, plantInWorkspace, plantWork, pooledLogin, sessionState, WORK_MARKER, tenantTestDb, WRITER_OWNER_SQL,
 } from './helpers/tenant-fixture.ts';
 
 let db: Db;
@@ -22,7 +22,7 @@ const writerFor = (connect = asLogin(db, TENANT_WR_ROLE)) => new TenantWriter({ 
 
 before(async () => {
   db = await tenantTestDb({ writer: true });
-  await plantTeam(db);
+  await plantWork(db);
   dir = new TenantDirectory({ connectAdmin: asLogin(db, 'zeusi_tenant_admin') });
   router = new TenantRouter({ connectRuntime: asLogin(db, 'zeusi_tenant_rt'), cacheMs: 0 });
   A = ((await dir.provision('github:401')) as { tenantId: string }).tenantId;
@@ -40,12 +40,12 @@ test('owner SQL: zeusi_tenant_wr is a NOINHERIT login with nothing on zeusi or z
   assert.doesNotMatch(sql, /PASSWORD\s+'/i, 'no password literal');
   await asOwner(db, async () => {
     await db.exec(sql); // second run: idempotent
-    const r = (await db.query<{ login: boolean; inh: boolean; su: boolean; cr: boolean; conn: number; team: boolean; ctl: boolean }>(
+    const r = (await db.query<{ login: boolean; inh: boolean; su: boolean; cr: boolean; conn: number; work: boolean; ctl: boolean }>(
       `SELECT rolcanlogin AS login, rolinherit AS inh, rolsuper AS su, rolcreaterole AS cr, rolconnlimit AS conn,
-              has_schema_privilege('zeusi_tenant_wr', 'zeusi', 'USAGE') AS team,
+              has_schema_privilege('zeusi_tenant_wr', 'zeusi', 'USAGE') AS work,
               has_schema_privilege('zeusi_tenant_wr', 'zeusi_tenants', 'USAGE') AS ctl
          FROM pg_roles WHERE rolname = 'zeusi_tenant_wr'`)).rows[0]!;
-    assert.deepEqual(r, { login: true, inh: false, su: false, cr: false, conn: 4, team: false, ctl: false });
+    assert.deepEqual(r, { login: true, inh: false, su: false, cr: false, conn: 4, work: false, ctl: false });
   });
 });
 
@@ -72,8 +72,8 @@ test('writer session: exactly its own role and login, writes its own schema; zeu
     assert.deepEqual(who, { cu: tenantWriterRole(A), su: TENANT_WR_ROLE });
     const run = (await s.query<{ id: number }>(`INSERT INTO zeusi.ingest_runs (importer, host, mode) VALUES ('t', 'h', 'manual') RETURNING id::int AS id`)).rows[0]!.id;
     assert.ok(run > 0);
-    // Through the translating Db every `zeusi.` is the workspace: the zeusi-schema rows are not there.
-    assert.equal((await s.query<{ n: number }>(`SELECT count(*)::int AS n FROM zeusi.notes WHERE body LIKE '%' || $1 || '%'`, [TEAM_MARKER])).rows[0]!.n, 0);
+    // Through the translating Db every `zeusi.` is the workspace: the Sovra rows are not there.
+    assert.equal((await s.query<{ n: number }>(`SELECT count(*)::int AS n FROM zeusi.notes WHERE body LIKE '%' || $1 || '%'`, [WORK_MARKER])).rows[0]!.n, 0);
     // Raw statements (no translation) on the same session: refused by the database.
     await assert.rejects(db.query(`INSERT INTO zeusi.ingest_runs (importer, host, mode) VALUES ('x', 'h', 'manual')`), /permission denied/);
     await assert.rejects(db.query(`SELECT 1 FROM zeusi.notes LIMIT 1`), /permission denied/);
@@ -226,7 +226,7 @@ test('review P2-3: a writer session whose current_user is not exactly <id>_w aft
       async query<T>(sql: string) {
         log.push(sql);
         if (/AS outside/.test(sql)) {
-          return { rows: [{ cu, su: TENANT_WR_ROLE, power: false, own: true, team: false, ctl: false, other: false, outside: false } as T] };
+          return { rows: [{ cu, su: TENANT_WR_ROLE, power: false, own: true, work: false, ctl: false, other: false, outside: false } as T] };
         }
         return { rows: [{ cu: TENANT_WR_ROLE, su: TENANT_WR_ROLE } as T] };
       },

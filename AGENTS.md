@@ -1,6 +1,6 @@
 # AGENTS.md
 
-Rules for anyone (agent or human) changing this repo. Each rule exists because the mistake happened in at least two PRs; the evidence is the tests named in the table below.
+Rules for anyone (agent or human) changing this repo. Each rule exists because the mistake happened in at least two PRs; the evidence and the reasoning are in `docs/plans/2026-11-19-correct-pass.md`.
 
 ## The one command
 

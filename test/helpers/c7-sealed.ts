@@ -3,8 +3,9 @@
 // deps on the sealed route. No network, no Neon, no real workspace or key.
 import assert from 'node:assert/strict';
 import { B1Cache, proveSessionWrap, type WrapProof } from '../../src/b1-cache.ts';
-import { b1IndexHook, type HookStats } from '../../src/b1-index.ts';
+import { b1IndexHook, emptyHookStats, type HookStats } from '../../src/b1-index.ts';
 import type { Db } from '../../src/db.ts';
+import type { LocalEmbedBounds, LocalEmbedder } from '../../src/local-embed.ts';
 import type { McpDeps } from '../../src/mcp-server.ts';
 import { PLAIN_READ, readRouteFor, type ReadRoute } from '../../src/read-route.ts';
 import { OVERLAY_SPEC, SEALED_DIGEST_TABLES } from '../../src/tenant-overlay.ts';
@@ -14,12 +15,17 @@ import { c6Fixture, callerOf, newWorkspace, TEST_DEK, type C6Fixture } from './c
 import { fillC7, personalDeps } from './c7-fixture.ts';
 import { asOwner } from './tenant-fixture.ts';
 
-export interface C7World { f: C6Fixture; stats: HookStats; cache: B1Cache }
+/** The meaning side of a world: the embedder its write hook uses (null: none) and test bounds. Mutable per test. */
+export interface WorldEmbed { embedder: LocalEmbedder | null; bounds?: Partial<LocalEmbedBounds> }
+export interface C7World { f: C6Fixture; stats: HookStats; cache: B1Cache; embed: WorldEmbed }
 
-export async function c7World(): Promise<C7World> {
-  const stats: HookStats = { segments: 0, rebuilds: 0, compactions: 0, skippedNoTable: 0 };
-  const f = await c6Fixture({ indexHook: (key) => b1IndexHook(key, stats) });
-  return { f, stats, cache: new B1Cache() };
+export async function c7World(o: { embedder?: LocalEmbedder | null; bounds?: Partial<LocalEmbedBounds> } = {}): Promise<C7World> {
+  const stats: HookStats = emptyHookStats();
+  const embed: WorldEmbed = { embedder: o.embedder ?? null, ...(o.bounds ? { bounds: o.bounds } : {}) };
+  const f = await c6Fixture({
+    indexHook: (key) => b1IndexHook(key, stats, embed.embedder ? { embedder: embed.embedder, ...(embed.bounds ? { bounds: embed.bounds } : {}) } : undefined),
+  });
+  return { f, stats, cache: new B1Cache(), embed };
 }
 
 /** The grant id callerOf() gives a workspace (the proof must be for the same grant). */
@@ -34,9 +40,17 @@ export function proofFor(t: string, o: { dek?: Buffer; keyVersion?: number; gran
 
 /**
  * Personal deps whose read route is computed like src/mcp-hosted.ts: enc_state via the router, then readRouteFor,
- * then (sealed) a fresh proof per call from the test DEK. `log` records the workspace session's statements.
+ * then (sealed) a fresh proof per call from the test DEK. The sealed route carries `embed` (default: the world's
+ * write embedder, one per process as in src/mcp.ts; null: none) and `cache` (default: the world's).
  */
-export function routedDeps(w: C7World, t: string, o: { tenantRead?: () => Promise<Db>; proof?: () => WrapProof | null; extra?: Partial<McpDeps> } = {}): () => McpDeps {
+export function routedDeps(
+  w: C7World, t: string,
+  o: {
+    tenantRead?: () => Promise<Db>; proof?: () => WrapProof | null; extra?: Partial<McpDeps>; embed?: LocalEmbedder | null; cache?: B1Cache;
+    /** The sealed route's diagnostic lines (default: stderr). */
+    log?: (line: string) => void;
+  } = {},
+): () => McpDeps {
   return () => {
     let proof: WrapProof | null = null;
     const readRoute = async (): Promise<ReadRoute> => {
@@ -44,7 +58,8 @@ export function routedDeps(w: C7World, t: string, o: { tenantRead?: () => Promis
       if (readRouteFor(st.encState) === 'plain') return PLAIN_READ;
       proof = o.proof ? o.proof() : proofFor(t);
       if (!proof) throw new (await import('../../src/read-route.ts')).ReadRouteRefused('locked');
-      return { kind: 'sealed', proof, cache: w.cache };
+      const embed = o.embed !== undefined ? o.embed : w.embed.embedder;
+      return { kind: 'sealed', proof, cache: o.cache ?? w.cache, ...(embed ? { embed } : {}), ...(o.log ? { log: o.log } : {}) };
     };
     return personalDeps({ tenantRead: o.tenantRead ?? (() => w.f.router.open(t)), extra: { readRoute, ...(o.extra ?? {}) } });
   };

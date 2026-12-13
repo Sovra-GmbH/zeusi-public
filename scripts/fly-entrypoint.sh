@@ -19,13 +19,13 @@
 # Then both lines are appended to $RUN_DIR/pgpass (node, 0600), PGPASSFILE points at it and the
 # server gets --tenant-service zeusi_tenant_rt --tenant-admin-service zeusi_tenant_admin (service
 # sections of those names must exist in the service file). One missing or malformed: sign-up stays
-# off with one loud log line (no value); operator members are unaffected. Both are removed from the
+# off with one loud log line (no value); Sovra members are unaffected. Both are removed from the
 # environment before node starts, in every case.
 #   DIRECT HOST ONLY: [zeusi_tenant_rt] and [zeusi_tenant_admin] must name the database's DIRECT
 #   endpoint (Neon: the host WITHOUT -pooler), and both pgpass lines must name that same direct
 #   host. The workspace router sets the role and search_path per session; through a transaction
 #   pooler that state leaks to the next client. The server refuses a -pooler workspace host at
-#   startup (log line "WORKSPACE SIGN-UP OFF: ...", sign-up stays off). The team read service and
+#   startup (log line "WORKSPACE SIGN-UP OFF: ...", sign-up stays off). The Sovra read service and
 #   the decision service may stay on the pooler.
 #
 # Own-workspace writes (import preview/commit, nightly sync; docs/hosting.md "Workspace writes"):

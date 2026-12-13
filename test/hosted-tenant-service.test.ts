@@ -16,20 +16,20 @@ const svc = (name: string, user: string, host = HOST) =>
 /** A Neon-style pooler host (synthetic, never resolvable). */
 const POOLER = ['ep-fake-777', '-pooler', '.example.invalid'].join('');
 
-function setup(o: { lines?: string; mode?: number; rtHost?: string; adminHost?: string; teamHost?: string } = {}): NodeJS.ProcessEnv {
+function setup(o: { lines?: string; mode?: number; rtHost?: string; adminHost?: string; workHost?: string } = {}): NodeJS.ProcessEnv {
   const home = safeMkdtemp(join(tmpdir(), 'zeusi-hts-'));
   const run = safeMkdtemp(join(tmpdir(), 'zeusi-hts-run-'));
   const services = join(run, 'pg_service.conf');
   const rtHost = o.rtHost ?? HOST;
   const adminHost = o.adminHost ?? HOST;
-  const teamHost = o.teamHost ?? HOST;
+  const workHost = o.workHost ?? HOST;
   writeFileSync(services, [
     svc('zeusi_tenant_rt', TENANT_RT_ROLE, rtHost), svc('zeusi_tenant_admin', TENANT_ADMIN_ROLE, adminHost),
-    svc('zeusi_ro', 'zeusi_box_ro', teamHost), svc('zeusi_decision', 'zeusi_box_decision', teamHost),
+    svc('zeusi_ro', 'zeusi_box_ro', workHost), svc('zeusi_decision', 'zeusi_box_decision', workHost),
   ].join('\n'));
   const pgpass = join(run, 'pgpass');
   writeFileSync(pgpass, o.lines ?? [
-    `${rtHost}:5432:zeusi:${TENANT_RT_ROLE}:${PW}`, `${adminHost}:5432:zeusi:${TENANT_ADMIN_ROLE}:${PW}x`, `${teamHost}:5432:zeusi:zeusi_box_decision:${PW}y`, '',
+    `${rtHost}:5432:zeusi:${TENANT_RT_ROLE}:${PW}`, `${adminHost}:5432:zeusi:${TENANT_ADMIN_ROLE}:${PW}x`, `${workHost}:5432:zeusi:zeusi_box_decision:${PW}y`, '',
   ].join('\n'));
   chmodSync(pgpass, o.mode ?? 0o600);
   return { HOME: home, PGSERVICEFILE: services, PGPASSFILE: pgpass };
@@ -93,8 +93,8 @@ test('tenant preflight (U2): a -pooler host for either workspace service is refu
   assert.deepEqual(hostedTenantPreflight('zeusi_tenant_admin', TENANT_ADMIN_ROLE, setup()), { ok: true });
 });
 
-test('tenant preflight (U2): the team read and decision services on the pooler stay allowed (the check is for workspace logins only)', () => {
-  const env = setup({ teamHost: POOLER });
+test('tenant preflight (U2): the Sovra read and decision services on the pooler stay allowed (the check is for workspace logins only)', () => {
+  const env = setup({ workHost: POOLER });
   assert.deepEqual(hostedWritePreflight('zeusi_decision', env), { ok: true }, 'decision service on the pooler still passes');
   // The read service has no hosted preflight at all; its user= check (src/mcp-server.ts) never looks at the host.
   assert.deepEqual(hostedTenantPreflight('zeusi_tenant_rt', TENANT_RT_ROLE, env), { ok: true }, 'workspace services on the direct host still pass');
@@ -113,7 +113,7 @@ test('tenant startup (U2): a pooler host keeps sign-up OFF with one loud WORKSPA
     assert.equal(r.signup, 'off (refused at startup)');
     assert.match(r.log ?? '', /^zeusi-mcp: WORKSPACE SIGN-UP OFF: refused at startup: service zeusi_tenant_(rt|admin) points at a connection pooler \(-pooler\);/);
     assert.equal((r.log ?? '').split('\n').length, 1, 'one line');
-    assert.match(r.log ?? '', /the team sign-in unaffected/);
+    assert.match(r.log ?? '', /Sovra sign-in unaffected/);
     assert.ok(!(r.log ?? '').toLowerCase().includes('ep-fake') && !(r.log ?? '').includes(PW), 'no host or value in the log');
   }
   const on = tenantSignupSetup(args, setup(), connect);

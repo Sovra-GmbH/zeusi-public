@@ -1,4 +1,4 @@
-// Read-only, count-only Plankiva scan (src/exclusion-scan.ts) over one role service.
+// Read-only, count-only Plankiva / Plaankiva scan (src/exclusion-scan.ts) over one role service.
 //
 //   node scripts/exclusion-scan.ts <service>        e.g. zeusi_backup (HQ, after retraction)
 //

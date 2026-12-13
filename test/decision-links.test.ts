@@ -131,7 +131,7 @@ before(async () => {
   await db.exec('ALTER TABLE zeusi.decision_links DISABLE TRIGGER zeusi_90_wall');
   await insLink(db, rd, 'note', `vault:Work/${WALLED}.md`); // predates a rule: the serve guard must drop it
   await db.exec('ALTER TABLE zeusi.decision_links ENABLE TRIGGER zeusi_90_wall');
-  // A TEST-ONLY reader limited to scope team (production readers are not narrowed).
+  // A TEST-ONLY reader limited to scope work (production readers are not narrowed).
   await db.exec(`CREATE ROLE ${WORK_SCOPE_ONLY} NOLOGIN;
     GRANT USAGE ON SCHEMA zeusi TO ${WORK_SCOPE_ONLY};
     GRANT SELECT ON zeusi.decisions, zeusi.decisions_current, zeusi.people, zeusi.notes, zeusi.chunks, zeusi.decision_links TO ${WORK_SCOPE_ONLY};
@@ -298,7 +298,7 @@ test('0013 audit (security review M2): a link stored before a rule existed is re
 });
 
 test('0013 writer (security review M1 / L3): a CHECK refusal (scope mismatch, shape) is counted invalid, never thrown; other links still land', async () => {
-  // a team-scoped link onto the northbank decision: the inherit trigger refuses it (23514)
+  // a work-scoped link onto the northbank decision: the inherit trigger refuses it (23514)
   const c = await as(db, 'zeusi_mini_ingest', () => insertDecisionLinks(db, {
     decisionId: ids['tape']!, scope: 'work', sourceKind: 'manual', sourceUri: 'hq:links-l3', sourceTs: '2026-11-16T10:00:00Z', runId: run,
     targets: ['job:l3-probe'],
@@ -454,7 +454,7 @@ test('read paths: search, startup and context_for_task return links (note titles
 test('read paths: a note the caller cannot see under RLS stays unresolved (no title); the decision and its other links stay', async () => {
   const h = await connect({ connectRead: asRole(WORK_SCOPE_ONLY) });
   try {
-    // the read gate checks the read session; the team-only test role has no write privilege, so it passes
+    // the read gate checks the read session; the work-only test role has no write privilege, so it passes
     const s = jsonOf(await call(h, 'zeusi_search', { query: 'zebra' }));
     const links = (s['decisions'] as Array<{ links: Link[] }>)[0]!.links;
     assert.deepEqual(links[1], { target_kind: 'note', target_uri: 'vault:Northbank/spec-hidden.md', resolved: false });

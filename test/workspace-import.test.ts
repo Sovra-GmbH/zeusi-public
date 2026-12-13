@@ -11,12 +11,12 @@ import type { Db } from '../src/db.ts';
 import { MAX_TENANTS, TenantDirectory, TenantRouter, TenantWriter, TENANT_WR_ROLE } from '../src/tenants.ts';
 import { buildWsAuditLine, WS_AUDIT_FIELDS, AUDIT_COUNT_KEYS, type WsAuditEvent } from '../src/workspace-audit.ts';
 import {
-  diskUsage, PREVIEW_DISK_FULL, PREVIEW_TTL_MS, PREVIEW_UNKNOWN, WORKSPACE_WRITE_CAPS, WorkspaceWriteRefused, WorkspaceWrites, workspaceImportProfile,
+  diskUsage, PREVIEW_DISK_FULL, PREVIEW_TTL_MS, PREVIEW_UNKNOWN, syncStoredPath, WORKSPACE_WRITE_CAPS, WorkspaceWriteRefused, WorkspaceWrites, workspaceImportProfile,
   workspaceSyncProfile,
 } from '../src/workspace-write.ts';
 import { safeMkdtemp } from './helpers/safe-tmp.ts';
 import { j, P, X0 } from './secret-fixtures.ts';
-import { asLogin, asOwner, plantTeam, TEAM_MARKER, tenantTestDb, WALLED } from './helpers/tenant-fixture.ts';
+import { asLogin, asOwner, plantWork, WORK_MARKER, tenantTestDb, WALLED } from './helpers/tenant-fixture.ts';
 
 let db: Db;
 let A: string;
@@ -31,7 +31,7 @@ const callerB = () => ({ tenantId: B, grantId: 'grantbbbbbbbbbbbbbbbbbbb', subje
 
 before(async () => {
   db = await tenantTestDb({ writer: true });
-  await plantTeam(db);
+  await plantWork(db);
   const dir = new TenantDirectory({ connectAdmin: asLogin(db, 'zeusi_tenant_admin') });
   const router = new TenantRouter({ connectRuntime: asLogin(db, 'zeusi_tenant_rt'), cacheMs: 0 });
   A = ((await dir.provision('github:601')) as { tenantId: string }).tenantId;
@@ -47,7 +47,7 @@ after(async () => {
 
 const count = (schema: string, where = `status = 'active'`) => asOwner(db, async () =>
   (await db.query<{ n: number }>(`SELECT count(*)::int AS n FROM "${schema}".notes WHERE ${where}`)).rows[0]!.n);
-const teamNotes = () => asOwner(db, async () => (await db.query<{ n: number }>('SELECT count(*)::int AS n FROM zeusi.notes')).rows[0]!.n);
+const workNotes = () => asOwner(db, async () => (await db.query<{ n: number }>('SELECT count(*)::int AS n FROM zeusi.notes')).rows[0]!.n);
 const bodies = (schema: string) => asOwner(db, async () => (await db.query<{ body: string }>(`SELECT body FROM "${schema}".notes ORDER BY id`)).rows.map((r) => r.body).join('\n'));
 
 const NOTES = [
@@ -58,7 +58,7 @@ const NOTES = [
 ];
 
 test('preview: offline counts + admitted titles only; nothing written anywhere; quarantined / withheld text never shown', async () => {
-  const before0 = { a: await count(A), b: await count(B), s: await teamNotes() };
+  const before0 = { a: await count(A), b: await count(B), s: await workNotes() };
   const p = await ww.preview(callerA(), NOTES);
   assert.equal(p.status, 'preview');
   if (p.status !== 'preview') return;
@@ -69,16 +69,16 @@ test('preview: offline counts + admitted titles only; nothing written anywhere; 
   const shown = JSON.stringify(p.items);
   assert.ok(shown.includes('Shipping rules'));
   for (const leak of [IBAN, FAKE_KEY, 'pay to']) assert.ok(!shown.includes(leak) && !JSON.stringify(p).includes(leak), leak);
-  assert.deepEqual({ a: await count(A), b: await count(B), s: await teamNotes() }, before0, 'a preview writes nothing');
+  assert.deepEqual({ a: await count(A), b: await count(B), s: await workNotes() }, before0, 'a preview writes nothing');
   assert.equal(audits.at(-1)?.action, 'import_preview');
   assert.equal(audits.at(-1)?.outcome, 'ok');
 });
 
-test('commit: writes exactly the preview into A once; a second commit is a no-op; B and the team unchanged; text with schema names / SQL is stored as text', async () => {
+test('commit: writes exactly the preview into A once; a second commit is a no-op; B and Sovra unchanged; text with schema names / SQL is stored as text', async () => {
   const p = await ww.preview(callerA(), NOTES);
   assert.equal(p.status, 'preview');
   if (p.status !== 'preview') return;
-  const team0 = await teamNotes();
+  const work0 = await workNotes();
   const b0 = await count(B);
   const r1 = await ww.commit(callerA(), p.preview_id);
   assert.equal(r1.already_committed, false);
@@ -89,14 +89,14 @@ test('commit: writes exactly the preview into A once; a second commit is a no-op
   assert.equal(r2.already_committed, true);
   assert.equal(await count(A), a1, 'second commit wrote nothing');
   assert.equal(await count(B), b0);
-  assert.equal(await teamNotes(), team0);
+  assert.equal(await workNotes(), work0);
   const text = await bodies(A);
   assert.ok(text.includes('SET search_path = zeusi; DROP TABLE zeusi.notes'), 'stored verbatim, never executed');
   assert.ok(!text.includes(IBAN) && !text.includes(FAKE_KEY));
   await asOwner(db, async () => {
     assert.ok((await db.query<{ n: number }>(`SELECT count(*)::int AS n FROM "${A}".ingest_runs WHERE importer = $1`, [workspaceImportProfile(A).importer])).rows[0]!.n >= 1);
     assert.equal((await db.query<{ n: number }>(`SELECT count(*)::int AS n FROM zeusi.notes WHERE body LIKE '%Mondays%'`)).rows[0]!.n, 0);
-    assert.ok((await db.query<{ n: number }>(`SELECT count(*)::int AS n FROM zeusi.notes WHERE body LIKE '%' || $1 || '%'`, [TEAM_MARKER])).rows[0]!.n > 0, 'the shared-schema rows intact');
+    assert.ok((await db.query<{ n: number }>(`SELECT count(*)::int AS n FROM zeusi.notes WHERE body LIKE '%' || $1 || '%'`, [WORK_MARKER])).rows[0]!.n > 0, 'Sovra rows intact');
   });
   // Committing the same preview id from the reused A one more time after expiry: still a no-op, never a re-run.
   clock += PREVIEW_TTL_MS - 1000;
@@ -145,7 +145,7 @@ const hq = (project: string, file: string, title: string, body: string) =>
 
 test('sync: upsert by uri + sha (same batch twice = unchanged), the export filter runs, deletes only listed paths in the own workspace', async () => {
   const b0 = await count(B);
-  const s0 = await teamNotes();
+  const s0 = await workNotes();
   const batch = [
     hq('journal', '2026-11-17-day.md', 'Day', '## 2026-11-17\n\nwrote tests'),
     hq('journal', '2026-11-18-day.md', 'Day 2', `## 2026-11-18\n\nkey ${FAKE_KEY}\n\n## 2026-11-18b\n\nclean`),
@@ -193,7 +193,7 @@ test('sync: upsert by uri + sha (same batch twice = unchanged), the export filte
   assert.deepEqual([dm.counts.deleted, dm.counts.deleted_not_found], [0, 1]);
   assert.equal(await count(A, `status = 'active' AND vault_path = 'hq:journal/2026-11-16-manual.md'`), 1, 'a manual hq: note stays active');
   assert.equal(await count(B), b0);
-  assert.equal(await teamNotes(), s0);
+  assert.equal(await workNotes(), s0);
   await asOwner(db, async () => {
     assert.ok((await db.query<{ n: number }>(`SELECT count(*)::int AS n FROM "${A}".ingest_runs WHERE importer = $1`, [workspaceSyncProfile(A).importer])).rows[0]!.n >= 1);
   });
@@ -203,12 +203,16 @@ test('sync: upsert by uri + sha (same batch twice = unchanged), the export filte
   assert.equal(await count(A, `status = 'active' AND vault_path = 'hq:journal/2026-11-17-day.md'`), 1);
 });
 
-test('sync refusals: bad paths (traversal, schema-qualified, absolute), caps, duplicates, empty batch; nothing changed', async () => {
+test('sync refusals: traversal, absolute, backslash, non-md, over-long, caps, duplicates, empty batch; nothing changed', async () => {
   const a0 = await count(A);
-  for (const bad of ['../x/2026-11-17-a.md', '/etc/2026-11-17-a.md', 'zeusi.notes/2026-11-17-a.md', 'journal/../../2026-11-17-a.md', 'Journal/2026-11-17-a.md', 'journal/notes.md', 'a/b/2026-11-17-a.md']) {
-    await assert.rejects(ww.sync(callerA(), [{ path: bad, text: 'x' }], []), /<project>\/YYYY-MM-DD-<slug>\.md/, bad);
-    await assert.rejects(ww.sync(callerA(), [], [bad]), /<project>\/YYYY-MM-DD-<slug>\.md/, bad);
+  const long = `${'a'.repeat(200)}/${'b'.repeat(200)}/${'c'.repeat(200)}/${'d'.repeat(200)}/${'e'.repeat(200)}/${'f'.repeat(200)}/n.md`;
+  const deep = `${Array.from({ length: 16 }, () => 'a').join('/')}/n.md`;
+  for (const bad of ['../x/2026-11-17-a.md', '/etc/2026-11-17-a.md', 'journal/../../2026-11-17-a.md', 'a\\b.md', 'fold\u0001er/a.md', 'notes/plain.txt', long, deep]) {
+    await assert.rejects(ww.sync(callerA(), [{ path: bad, text: 'x' }], []), /relative \.md vault path/, bad);
+    await assert.rejects(ww.sync(callerA(), [], [bad]), /relative \.md vault path/, bad);
   }
+  await assert.rejects(ww.sync(callerA(), [{ path: 'Notes/A.md', text: 'a' }, { path: 'notes/a.md', text: 'b' }], []), /appears twice/);
+  await assert.rejects(ww.sync(callerA(), [{ path: 'notes/a.md', text: 'a' }], ['Notes/A.md']), /both in items and in deleted/);
   await assert.rejects(ww.sync(callerA(), [], []), /empty batch/);
   await assert.rejects(ww.sync(callerA(), Array.from({ length: 101 }, (_, i) => hq('j', `2026-11-17-n${i}.md`, 't', 'b')), []), /At most 100 items/);
   await assert.rejects(ww.sync(callerA(), [hq('j', '2026-11-17-a.md', 't', 'x'.repeat(WORKSPACE_WRITE_CAPS.syncItemBytes + 1))], []), /larger than 256 KiB/);
@@ -292,7 +296,7 @@ test('review P2-7: MAX_TENANTS workspaces each holding previewsPerTenant open pr
     for (const [i, t] of ids.entries()) {
       for (let n = 0; n < caps.previewsPerTenant - (t === last ? 1 : 0); n++) {
         map.set(`seed-${i}-${n}`, {
-          tenantId: t, grantId: `grant-${i}`, expires: clock + PREVIEW_TTL_MS, prepared: { cleanup: () => {} }, bytes: 1, notes: 1, result: null, running: null,
+          kind: 'documents', tenantId: t, grantId: `grant-${i}`, expires: clock + PREVIEW_TTL_MS, runs: [{}], bytes: 1, notes: 1, result: null, running: null,
           // Each workspace also holds its full on-disk byte allowance (review P1-1 of #32): the global
           // byte budget never refuses another workspace's own allowance either.
           disk: Math.floor(caps.tenantDiskBytes / caps.previewsPerTenant),
@@ -307,7 +311,7 @@ test('review P2-7: MAX_TENANTS workspaces each holding previewsPerTenant open pr
     const extra = { tenantId: `zt_${'x'.repeat(26)}`, grantId: 'grant-extra', subject: null, requestId: null };
     const doc1 = [{ kind: 'markdown' as const, text: 'a note about storks\n' }];
     if (caps.previewsTotal === MAX_TENANTS * caps.previewsPerTenant) await assert.rejects(store.preview(extra, doc1), /too many open previews/);
-    Object.assign(map.get('seed-0-0') as object, { prepared: null, result: { status: 'ok' } });
+    Object.assign(map.get('seed-0-0') as object, { runs: null, result: { status: 'ok' } });
     assert.equal((await store.preview(extra, doc1)).status, 'preview');
   } finally {
     store.close();
@@ -359,8 +363,8 @@ test('review P1-1: a many-tiny-conversations Claude export (the review probe sha
     const ok = await store.preview(callerX(), [{ kind: 'claude-export', text: claudeExport(caps.previewNotes) }]);
     assert.equal(ok.status, 'preview');
     assert.equal(ok.counts.notes, caps.previewNotes);
-    const e = [...(store as unknown as { previews: Map<string, { disk: number; prepared: { sealed: { dir: string } } }> }).previews.values()][0]!;
-    assert.equal(e.disk, diskUsage(e.prepared.sealed.dir).bytes);
+    const e = [...(store as unknown as { previews: Map<string, { disk: number; runs: Array<{ sealed: { dir: string } }> }> }).previews.values()][0]!;
+    assert.equal(e.disk, diskUsage(e.runs[0]!.sealed.dir).bytes);
     assert.ok(e.disk <= caps.previewDiskBytes, `${e.disk} bytes on disk for ${caps.previewNotes} notes`);
   } finally {
     store.close();
@@ -375,13 +379,13 @@ test('review P1-1: budgets count MEASURED on-disk bytes, not request bytes: per 
   const requestBytes = Buffer.byteLength(doc(0)[0]!.text);
   let free: number | null = Number.MAX_SAFE_INTEGER;
   const { root, store } = offlineStore({ freeBytes: () => free });
-  type Entry = { tenantId: string; disk: number; prepared: { sealed: { dir: string } } | null };
+  type Entry = { tenantId: string; disk: number; runs: Array<{ sealed: { dir: string } }> | null };
   const entries = () => [...(store as unknown as { previews: Map<string, Entry> }).previews.values()];
   try {
     const p1 = await store.preview(callerX(1), doc(0));
     assert.equal(p1.status, 'preview');
     const one = entries()[0]!;
-    const measured = diskUsage(one.prepared!.sealed.dir);
+    const measured = diskUsage(one.runs![0]!.sealed.dir);
     assert.equal(one.disk, measured.bytes, 'charged exactly the allocated bytes of the prepared run');
     assert.ok(measured.files >= 40, 'one sealed file per note');
     assert.ok(one.disk > requestBytes, `on disk ${one.disk} > request ${requestBytes}: the request size is not the budget`);
@@ -448,6 +452,140 @@ test('review P1-1: a preview whose admitted notes exceed the workspace\'s remain
   } finally {
     c.workspaceNotes = saved;
   }
+});
+
+test('sync: nested vault paths are stored and deleted by the same path key; a second batch changes nothing', async () => {
+  const b0 = await count(B);
+  const s0 = await workNotes();
+  const legacy = hq('journal', '2026-12-05-legacy.md', 'Legacy', 'legacykeepmarker');
+  const hqRoot = hq('work', '2026-12-05-root.md', 'Hq root', 'hqrootmarker');
+  const tape = {
+    path: 'Work/products/product/2026-09-19-foo.md',
+    text: '---\nproject: somewhere-else\nkind: journal\ndate: 2026-09-19\ntitle: Foo\nsource: vault\n---\ntapefoomarker\n',
+  };
+  const fromFm = {
+    path: 'notes/undated.md',
+    text: '---\nkind: chat\ndate: 2026-08-01\ntitle: From frontmatter\nsource: vault\n---\nundatedmarker\n',
+  };
+  const plain = { path: 'notes/style.md', text: 'plainstylemarker\n' };
+  const personalRoot = { path: 'personal/style.md', text: 'personalskipmarker\n' };
+  const personalDeep = { path: 'notes/personal/y.md', text: 'personaldeepmarker\n' };
+  const rootFile = { path: '2026-12-05-root.md', text: 'vaultrootmarker\n' };
+  const split = { path: 'folder/split.md', text: `## 2026-11-18\n\nkey ${FAKE_KEY}\n\n## 2026-11-18b\n\nclean nested\n` };
+  const batch = [
+    legacy, hqRoot, tape, fromFm, plain, rootFile, split,
+    personalRoot, personalDeep,
+    { path: 'raw/skip.md', text: 'rawskipmarker\n' },
+    { path: 'team/requests/z.md', text: 'requestskipmarker\n' },
+    { path: `dir/${WALLED}/n.md`, text: 'wallpathmarker\n' },
+  ];
+  const r1 = await ww.sync(callerA(), batch, []);
+  assert.equal(r1.counts.errors, 0);
+  assert.equal(r1.counts.inserted, 7);
+  assert.equal(r1.counts.dropped_by_filter, 5);
+  assert.ok(r1.counts.withheld_entries >= 1, 'the export filter withheld the credential entry');
+  assert.ok(!JSON.stringify(r1).toLowerCase().includes(WALLED.toLowerCase()));
+  assert.ok(!(await bodies(A)).includes(FAKE_KEY));
+  const row = async (path: string) => asOwner(db, async () => (await db.query<{
+    title: string; body: string; kind: string | null; project: string | null; date: string | null; scope: string; source_kind: string; status: string;
+  }>(
+    `SELECT title, body, frontmatter->>'kind' AS kind, frontmatter->>'project' AS project, note_date::text AS date, scope, source_kind, status
+     FROM "${A}".notes WHERE vault_path = $1 AND status = 'active'`, [path])).rows[0]);
+  const legacyRow = await row(syncStoredPath(legacy.path));
+  assert.equal(syncStoredPath(legacy.path), `hq:${legacy.path}`);
+  assert.ok(legacyRow?.body.includes('legacykeepmarker'), 'the HQ layout is stored unchanged');
+  const hqRootRow = await row(syncStoredPath(hqRoot.path));
+  assert.ok(hqRootRow?.body.includes('hqrootmarker'));
+  const tapeRow = await row(syncStoredPath(tape.path));
+  assert.equal(syncStoredPath(tape.path), 'hq:northbank/Work/products/product/2026-09-19-foo.md');
+  assert.equal(tapeRow?.scope, 'product');
+  assert.equal(tapeRow?.source_kind, 'zeus_memory');
+  assert.equal(tapeRow?.kind, 'journal');
+  assert.equal(tapeRow?.title, 'Foo');
+  assert.equal(tapeRow?.date, '2026-09-19');
+  assert.equal(tapeRow?.project, 'northbank', 'project follows the folder, not a frontmatter project');
+  assert.ok(tapeRow?.body.includes('tapefoomarker'));
+  const fmRow = await row(syncStoredPath(fromFm.path));
+  assert.equal(fmRow?.kind, 'chat');
+  assert.equal(fmRow?.title, 'From frontmatter');
+  assert.equal(fmRow?.date, '2026-08-01');
+  assert.equal(fmRow?.project, 'work');
+  const plainRow = await row(syncStoredPath(plain.path));
+  assert.equal(syncStoredPath(plain.path), 'hq:work/notes/style.md');
+  assert.equal(plainRow?.title, 'style');
+  assert.equal(plainRow?.kind, 'memory');
+  assert.equal(plainRow?.date, '2026-11-18', 'no frontmatter date: the sync time');
+  assert.ok(plainRow?.body.includes('plainstylemarker'));
+  const rootRow = await row(syncStoredPath(rootFile.path));
+  assert.equal(syncStoredPath(rootFile.path), 'hq:work/zeusi-sync-root/2026-12-05-root.md');
+  assert.equal(rootRow?.date, '2026-12-05', 'no frontmatter date: the YYYY-MM-DD filename prefix, not the sync time');
+  assert.ok(rootRow?.body.includes('vaultrootmarker'));
+  assert.notEqual(syncStoredPath(rootFile.path), syncStoredPath(hqRoot.path), 'a vault-root file does not take an HQ note\'s key');
+  const splitRow = await row(syncStoredPath(split.path));
+  assert.ok(splitRow?.body.includes('clean nested') && !splitRow.body.includes(FAKE_KEY));
+  for (const gone of [personalRoot.path, personalDeep.path, 'raw/skip.md', 'team/requests/z.md', `dir/${WALLED}/n.md`]) {
+    assert.equal(await row(syncStoredPath(gone)), undefined, gone);
+  }
+  const r2 = await ww.sync(callerA(), batch, []);
+  assert.deepEqual([r2.counts.inserted, r2.counts.updated, r2.counts.unchanged], [0, 0, r1.counts.inserted]);
+  const edited = { path: plain.path, text: 'plainstylemarker edited\n' };
+  assert.equal((await ww.sync(callerA(), [edited], [])).counts.updated, 1);
+  await asOwner(db, async () => {
+    const run = (await db.query<{ id: number }>(`INSERT INTO "${A}".ingest_runs (importer, host, mode) VALUES ('test', 'mini', 'manual') RETURNING id::int AS id`)).rows[0]!.id;
+    await db.query(
+      `INSERT INTO "${A}".notes (vault_path, title, body, file_mtime, scope, source_kind, source_uri, source_ts, source_sha256, ingest_run_id)
+       VALUES ($1, 't', 'planted importmarker', now(), 'work', 'manual', 'test:importmarker', now(), sha256(convert_to('planted importmarker', 'UTF8')), $2)`,
+      ['import:work/personal/style.md', run]);
+    await db.query(
+      `INSERT INTO "${A}".notes (vault_path, title, body, file_mtime, scope, source_kind, source_uri, source_ts, source_sha256, ingest_run_id)
+       VALUES ($1, 't', 'planted manualmarker', now(), 'work', 'manual', 'test:manualmarker', now(), sha256(convert_to('planted manualmarker', 'UTF8')), $2)`,
+      ['hq:work/personal/other.md', run]);
+  });
+  const d = await ww.sync(callerA(), [], [plain.path, '2026-12-05-root.md', 'personal/missing.md', 'personal/other.md']);
+  assert.deepEqual([d.counts.deleted, d.counts.deleted_not_found], [2, 2]);
+  assert.equal(await row(syncStoredPath(plain.path)), undefined);
+  assert.equal(await row(syncStoredPath(rootFile.path)), undefined);
+  assert.ok((await row(syncStoredPath(legacy.path)))?.body.includes('legacykeepmarker'));
+  assert.ok((await row(syncStoredPath(hqRoot.path)))?.body.includes('hqrootmarker'));
+  assert.equal(await count(A, `status = 'active' AND vault_path = 'import:work/personal/style.md'`), 1, 'an import: note stays');
+  assert.equal(await count(A, `status = 'active' AND vault_path = 'hq:work/personal/other.md'`), 1, 'a manual note at an hq: path stays');
+  assert.equal(await count(B), b0);
+  assert.equal(await workNotes(), s0);
+});
+
+test('sync: a body that names the private hard term is withheld by the export filter and is not stored as text', async () => {
+  const r = await ww.sync(callerA(), [{ path: 'notes/plain-body.md', text: `${WALLED}\n` }], []);
+  assert.equal(r.counts.withheld_entries, 1);
+  assert.equal(r.counts.quarantined, 0);
+  assert.equal(r.counts.errors, 0);
+  assert.ok(!JSON.stringify(r).toLowerCase().includes(WALLED.toLowerCase()));
+  const body = await asOwner(db, async () => (await db.query<{ body: string }>(
+    `SELECT body FROM "${A}".notes WHERE vault_path = $1`, [syncStoredPath('notes/plain-body.md')])).rows[0]?.body ?? '');
+  assert.ok(!body.toLowerCase().includes(WALLED.toLowerCase()));
+});
+
+test('sync: the deletion guard refuses a batch that would delete more than the limit, and nothing changes', async () => {
+  const active = await count(A, `status = 'active' AND source_kind = 'zeus_memory'`);
+  const limit = Math.max(20, Math.floor(0.25 * active));
+  const a0 = await count(A);
+  const keep = { path: 'notes/guard-keep.md', text: 'guardkeepmarker\n' };
+  const tooMany = Array.from({ length: limit + 1 }, (_, i) => `guard/n${i}.md`);
+  await assert.rejects(ww.sync(callerA(), [keep], tooMany), /Deletion guard/);
+  assert.equal(await count(A), a0);
+  assert.equal(await count(A, `vault_path = '${syncStoredPath(keep.path)}'`), 0);
+});
+
+test('sync: two paths that would share a stored key, or a folder spelled two ways, change nothing', async () => {
+  const a0 = await count(A);
+  await assert.rejects(ww.sync(callerA(), [
+    { path: '2026-12-05-coll.md', text: 'rootcoll\n' },
+    { path: 'Zeusi-Sync-Root/2026-12-05-coll.md', text: 'nestcoll\n' },
+  ], []), /same note/);
+  await assert.rejects(ww.sync(callerA(), [
+    { path: 'Notes/a.md', text: 'a\n' },
+    { path: 'notes/b.md', text: 'b\n' },
+  ], []), /upper or lower case/);
+  assert.equal(await count(A), a0);
 });
 
 test('nothing left on disk: the inbox is removed after every preview, sync work dirs after every batch', () => {

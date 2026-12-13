@@ -1,5 +1,5 @@
 // Count-only measurement: how often the SOFT wall rules of the seed wall would quarantine
-// Zeus HQ chat exports at ingest (docs/hq-sync.md, "Soft rules and chat exports").
+// Zeus HQ chat exports at ingest (docs/zeus-hq-sync.md, "Soft rules and chat exports").
 // Since 0011 these are account/login numbers and IBAN only (currency and P&L/book lines
 // were lifted); the recorded measurements in the doc predate 0011.
 //
@@ -46,7 +46,7 @@ const TURNS = [
   'Northbank connector release notes are drafted.',
   'Ops dashboard: the chart now loads in under a second.',
   'Moved the meeting to 14:30 Zurich time.',
-  'The demo login 51234567 sees the new symbols after the restart.',
+  'The MT5 login 51234567 sees the new symbols after the restart.',
   'Account 7741233 is the demo one for the screenshots.',
   'Invoice from the hosting provider: EUR 49 for November.',
   'The test fixture has 12 notes and 3 quarantined ones.',

@@ -7,7 +7,8 @@
 //              plaintext lives in the HTTP response and nowhere else. A new signing key makes
 //              every stored hash unusable (kill switch: rotate ZEUSI_OAUTH_SIGNING_KEY).
 //   reuse      a refresh token that was already rotated away revokes its whole grant.
-//   file       { "version": 1, "clients": [...], "grants": [...] } on the Fly volume, 0600 in a
+//   file       { "version": 1, "clients": [...], "grants": [...], "workspace_choices": [...] } (the last key
+//              optional, below) on the Fly volume, 0600 in a
 //              0700 directory owned by the process user, written atomically (temp + rename)
 //              under the same O_EXCL lock-file convention as the tokens file. It is re-read
 //              when its stat signature changes, so `zeusi mcp-oauth revoke` takes effect
@@ -16,10 +17,18 @@
 //   bounds     at most MAX_CLIENTS clients and MAX_GRANTS grants; expired / revoked rows are
 //              pruned first, then the oldest client without a live grant / the oldest grant.
 //   tenant     the workspace a grant reads (docs/plans/2026-11-18-open-signup-workspaces-plan.md
-//              KTD7): `team` or a personal workspace id, set at sign-in from the server's own
-//              routing and kept through every rotation. A grant WITHOUT the field was written before
-//              open sign-up, when only allowlisted operator identities could get a grant at all, so it
-//              reads as `team`. No request can change it.
+//              KTD7): `work` or a personal workspace id, set at sign-in from the server's own
+//              routing and kept through every rotation. For a Sovra member it is the workspace they
+//              picked on the consent page, resolved by the server (the kind only comes from the form).
+//              A grant WITHOUT the field was written before
+//              open sign-up, when only allowlisted Sovra identities could get a grant at all, so it
+//              reads as `work`. No request can change it.
+//   choices    (docs/plans/2026-11-22-oauth-workspace-chooser.md KTD7) a Sovra member's last workspace pick,
+//              for the chooser's preselection only: one row per GitHub subject, the kind (`work` or
+//              `personal`, never a workspace id) and when it was made. Written only when a pick ends in a
+//              code; the key is absent until the first pick, every other commit keeps the rows, and at
+//              most MAX_WORKSPACE_CHOICES are kept (the least recently picked goes first). A row never
+//              changes a grant: losing it only loses the preselection.
 //   scope      `zeusi.read`, or `zeusi.read zeusi.workspace_write` (docs/plans/2026-11-18-workspace-write-import-plan.md
 //              KTD1): write into the grant's OWN personal workspace only. Only a personal tenant can
 //              carry it (the file refuses anything else), it is set at sign-in by the server (never
@@ -51,6 +60,12 @@ export const GRANT_SCOPE_WORKSPACE_WRITE = 'zeusi.read zeusi.workspace_write';
 export const OAUTH_ACCESS_RE = /^zeusi_at_[A-Za-z0-9_-]{43}$/;
 export const OAUTH_REFRESH_RE = /^zeusi_rt_[A-Za-z0-9_-]{43}$/;
 export const CLIENT_ID_RE = /^zc_[A-Za-z0-9_-]{22}$/;
+/** A grant's (and a stored pick's) subject: the numeric GitHub user id, never a login or an email. */
+export const GITHUB_SUBJECT_RE = /^github:[0-9]{1,20}$/;
+/** What a Sovra member can pick on the consent page (KTD7): the kind, never a workspace id. */
+export const WORKSPACE_KINDS = ['work', 'personal'] as const;
+export type WorkspaceKind = (typeof WORKSPACE_KINDS)[number];
+export const MAX_WORKSPACE_CHOICES = 1000;
 const BASE32 = 'abcdefghijklmnopqrstuvwxyz234567';
 /** A C1 wrapped DEK (61 bytes: 0x01 || nonce || ct || tag) in base64url without padding. */
 const SEALED_DEK_B64U = /^A[A-Za-z0-9_-]{81}$/;
@@ -73,10 +88,10 @@ const ClientRow = z.strictObject({
 const GrantRowShape = z.strictObject({
   grant_id: z.string().regex(TOKEN_ID_RE),
   client_id: z.string().max(512),
-  subject: z.string().regex(/^github:[0-9]{1,20}$/),
+  subject: z.string().regex(GITHUB_SUBJECT_RE),
   login: z.string().regex(/^[A-Za-z0-9-]{1,39}$/),
   scope: z.enum([GRANT_SCOPE_READ, GRANT_SCOPE_WORKSPACE_WRITE]),
-  /** Absent only on grants written before open sign-up: those read as `team` (tenantOf). */
+  /** Absent only on grants written before open sign-up: those read as `work` (tenantOf). */
   tenant: z.string().regex(TENANT_REF_RE).optional(),
   created_at: isoTs,
   revoked_at: isoTs.nullable(),
@@ -92,12 +107,17 @@ const GrantRowShape = z.strictObject({
     refresh: z.string().regex(SEALED_DEK_B64U),
   }).optional(),
 });
-/** A write-own-workspace grant must name a personal workspace: never `team`, never a legacy row. */
+/** A write-own-workspace grant must name a personal workspace: never `work`, never a legacy row. */
 const GrantRow = GrantRowShape
   .refine((g) => g.scope === GRANT_SCOPE_READ || (g.tenant !== undefined && TENANT_ID_RE.test(g.tenant)))
-  // Session wraps exist only for a personal workspace: never `team`, never a legacy row (C4).
+  // Session wraps exist only for a personal workspace: never `work`, never a legacy row (C4).
   .refine((g) => g.session_wraps === undefined || (g.tenant !== undefined && TENANT_ID_RE.test(g.tenant)));
-const StoreFile = z.strictObject({ version: z.literal(1), clients: z.array(ClientRow), grants: z.array(GrantRow) });
+/** A Sovra member's last pick (header, `choices`). */
+const ChoiceRow = z.strictObject({ subject: z.string().regex(GITHUB_SUBJECT_RE), kind: z.enum(WORKSPACE_KINDS), updated_at: isoTs });
+const StoreFile = z.strictObject({
+  version: z.literal(1), clients: z.array(ClientRow), grants: z.array(GrantRow),
+  workspace_choices: z.array(ChoiceRow).max(MAX_WORKSPACE_CHOICES).optional(),
+}).refine((d) => d.workspace_choices === undefined || new Set(d.workspace_choices.map((c) => c.subject)).size === d.workspace_choices.length);
 export type OAuthClientRow = z.infer<typeof ClientRow>;
 export type OAuthGrantRow = z.infer<typeof GrantRow>;
 export type GrantSessionWraps = NonNullable<OAuthGrantRow['session_wraps']>;
@@ -142,7 +162,7 @@ export function grantWritesOwn(g: Pick<OAuthGrantRow, 'tenant' | 'scope'>): bool
   return g.scope === GRANT_SCOPE_WORKSPACE_WRITE && g.tenant !== undefined && TENANT_ID_RE.test(g.tenant);
 }
 
-/** The workspace a grant reads. A legacy grant (no field) is a team grant (header, `tenant`). */
+/** The workspace a grant reads. A legacy grant (no field) is a Sovra grant (header, `tenant`). */
 export function tenantOf(g: Pick<OAuthGrantRow, 'tenant'>): string {
   return g.tenant ?? WORK_TENANT;
 }
@@ -341,7 +361,9 @@ export class OAuthStore {
       const i = clients.findIndex((c) => !liveClients.has(c.client_id));
       clients.splice(i >= 0 ? i : 0, 1);
     }
-    this.doc = { version: 1, clients, grants };
+    // KTD7: every commit keeps the stored picks (bounded, the least recently picked first out); no pick, no key.
+    const choices = this.doc.workspace_choices ?? [];
+    this.doc = { version: 1, clients, grants, ...(choices.length > 0 ? { workspace_choices: choices.slice(-MAX_WORKSPACE_CHOICES) } : {}) };
   }
 
   // -------------------------------------------------------------------------
@@ -374,7 +396,7 @@ export class OAuthStore {
     const ended = this.doc.grants.filter((g) => g.client_id === clientId && g.revoked_at === null);
     const grants = this.doc.grants.map((g) => (g.client_id === clientId && g.revoked_at === null ? (hit = true, { ...withoutWraps(g), revoked_at: at }) : g));
     if (!hit) return false;
-    this.doc = { version: 1, clients, grants };
+    this.doc = { ...this.doc, clients, grants };
     this.commit();
     this.ended(ended, 'client_revoked');
     return true;
@@ -385,7 +407,7 @@ export class OAuthStore {
 
   /**
    * `workspaceWrite`: the consent the user just approved covered writing into their own workspace.
-   * Honoured only for a personal tenant; a team grant is always read-only.
+   * Honoured only for a personal tenant; a Sovra grant is always read-only.
    */
   createGrant(g: { clientId: string; subject: string; login: string; tenant: string; workspaceWrite?: boolean; seal?: SealSession | undefined }): IssuedTokens {
     if (!TENANT_REF_RE.test(g.tenant)) throw new OAuthStoreError('grant without a valid workspace');
@@ -524,6 +546,30 @@ export class OAuthStore {
     const live = this.doc.grants.filter((g) => g.revoked_at === null).map((g) => g.grant_id);
     for (const id of live) this.revokeGrant(id, 'revoked_all');
     return live.length;
+  }
+
+  // -------------------------------------------------------------------------
+  // A Sovra member's last workspace pick (header, `choices`)
+
+  /** The kind `subject` picked last, or null (none stored, or not a GitHub subject). Read-only: never commits. */
+  workspaceChoice(subject: string): WorkspaceKind | null {
+    if (!GITHUB_SUBJECT_RE.test(subject)) return null;
+    this.sync();
+    return this.doc.workspace_choices?.find((c) => c.subject === subject)?.kind ?? null;
+  }
+
+  /**
+   * Store `kind` as the last pick of `subject`: the old row goes, the new one is appended (the most recent last), in one
+   * commit; an unchanged pick writes nothing. No client or grant row changes. Throws OAuthStoreError on a bad subject or
+   * kind, or when the file cannot be read or written (the caller treats the pick as best effort).
+   */
+  rememberWorkspaceChoice(subject: string, kind: WorkspaceKind): void {
+    if (!GITHUB_SUBJECT_RE.test(subject) || !(WORKSPACE_KINDS as readonly string[]).includes(kind)) throw new OAuthStoreError('not a workspace pick');
+    this.sync();
+    const rows = this.doc.workspace_choices ?? [];
+    if (rows.find((c) => c.subject === subject)?.kind === kind) return;
+    this.doc = { ...this.doc, workspace_choices: [...rows.filter((c) => c.subject !== subject), { subject, kind, updated_at: iso(this.now()) }] };
+    this.commit();
   }
 
   /** Operator view: ids, client, login, dates. Never a hash. */

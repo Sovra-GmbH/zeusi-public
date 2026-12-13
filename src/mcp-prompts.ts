@@ -36,7 +36,7 @@ import { CANNOT_RUN_IT, FILL_STEPS, ONBOARDING_COMMANDS, PERSONAL_WORKSPACE_NOTE
 export const PROMPT_NAMES = ['start-task', 'onboarding'] as const;
 
 /** The onboarding guidance (R17). Names the read tool and the CLI only; never a write tool. */
-export function onboardingText(workspace: 'team' | 'personal' = 'team', canFill = false): string {
+export function onboardingText(workspace: 'work' | 'personal' = 'work', canFill = false): string {
   if (workspace === 'personal' && canFill) {
     return [
       'Call the Zeusi tool zeusi_onboarding_status first.',
@@ -92,7 +92,7 @@ export function startTaskText(task: string | null): string {
 
 /** canWrite (F4): the about resource names the write tool only when this connection lists it. */
 export function registerPromptsAndResources(
-  server: McpServer, canWrite: boolean, serveCheck: ServeCheck = defaultServeCheck, workspace: 'team' | 'personal' = 'team', canFill = false,
+  server: McpServer, canWrite: boolean, serveCheck: ServeCheck = defaultServeCheck, workspace: 'work' | 'personal' = 'work', canFill = false,
 ): void {
   const about = guardString(aboutMarkdown(canWrite, workspace, canFill), serveCheck).text ?? 'About Zeusi: details withheld by the wall.';
   server.registerResource('about', ABOUT_URI, {

@@ -19,10 +19,10 @@ test('compare-old: 0010 -> 0011 admits the ClientCo currency note, blocks the Pl
   try {
     const vault = join(dir, 'vault');
     cpSync(FIXTURE, vault, { recursive: true });
-    mkdirSync(join(vault, 'ClientCo/clientco-erp'), { recursive: true });
-    writeFileSync(join(vault, 'ClientCo/clientco-erp/budget.md'), '# Budget\n\nsynthetic ClientCo line USD 1200 noted; P&L 2025: +3.\n');
-    writeFileSync(join(vault, 'ClientCo/clientco-erp/probe.md'), '# Sync\n\nsynthetic exclusion probe: P.l.a.n.k.i.v.a.\n');
-    writeFileSync(join(vault, 'ClientCo/clientco-erp/acct.md'), '# Acct\n\nsynthetic acct 1234567 line.\n');
+    mkdirSync(join(vault, 'CLIENT/client-erp'), { recursive: true });
+    writeFileSync(join(vault, 'CLIENT/client-erp/budget.md'), '# Budget\n\nsynthetic ClientCo line USD 1200 noted; P&L 2025: +3.\n');
+    writeFileSync(join(vault, 'CLIENT/client-erp/probe.md'), '# Sync\n\nsynthetic exclusion probe: P.l.a.n.k.i.v.a.\n');
+    writeFileSync(join(vault, 'CLIENT/client-erp/acct.md'), '# Acct\n\nsynthetic acct 1234567 line.\n');
     writeFileSync(join(vault, 'Work/research/probe-1n.md'), '# Sync\n\nsynthetic exclusion probe: Plaankiva joined.\n');
     const r = await compareCounts({ vault, configPath: CONFIG, home: dir });
     assert.equal(r.runs.cfgHead.byScope['client'], 1, 'head: only the clean ClientCo note');
@@ -45,7 +45,7 @@ test('compare-old: 0010 -> 0011 admits the ClientCo currency note, blocks the Pl
     const out = formatCompare(r);
     assert.match(out, /RESULT: PASS/);
     // Rule labels print wall patterns (config, e.g. "Work/intake/**"); note paths, names and text never appear.
-    assert.doesNotMatch(out, /clientco-erp|client-alpha|plankiva-probe|budget|probe|20-notes|glossary|Home\.md|synthetic|USD 1200|plankiva joined|\/tmp|\/var\/|zeusi-cmp/i, 'no paths or text');
+    assert.doesNotMatch(out, /client-erp|client-alpha|plankiva-probe|budget|probe|20-notes|glossary|Home\.md|synthetic|USD 1200|plankiva joined|\/tmp|\/var\/|zeusi-cmp/i, 'no paths or text');
 
     // False-positive scan: rule-only files and the matched word only.
     const fp = plankivaFalsePositives(vault);

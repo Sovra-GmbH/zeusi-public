@@ -14,7 +14,7 @@ import type { AddressInfo } from 'node:net';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { CLAUDE_CALLBACK, CHATGPT_CALLBACK, OAUTH_LIMITS, OAUTH_PATHS, OAuthServer, pkceChallenge } from '../src/mcp-oauth.ts';
-import { OPERATOR_GITHUB_LOGINS, type GithubApi } from '../src/mcp-oauth-github.ts';
+import { ALLOWED_GITHUB_LOGINS, type GithubApi } from '../src/mcp-oauth-github.ts';
 import { OAuthStore } from '../src/mcp-oauth-store.ts';
 import { CIMD_DOCS, DCR_BODIES, EXACT_OK, LOOPBACK_OK, REDIRECT_BAD } from './fixtures/oauth-clients.ts';
 import { safeMkdtemp } from './helpers/safe-tmp.ts';
@@ -28,7 +28,7 @@ const HIGH = 100_000;
 // An allowlisted identity, taken from the server's own (unchanged) allowlist.
 const github: GithubApi = {
   async exchange(code) { return code === 'gh-ok' ? 'ghtok' : null; },
-  async identity() { return { id: 7, login: OPERATOR_GITHUB_LOGINS[0]!, verifiedEmails: [] }; },
+  async identity() { return { id: 7, login: ALLOWED_GITHUB_LOGINS[0]!, verifiedEmails: [] }; },
 };
 
 const cimdByUrl = new Map<string, unknown>(Object.values(CIMD_DOCS).map((c) => [c.url, c.doc]));
@@ -104,9 +104,9 @@ function otherPort(uri: string): string {
 
 // ---------------------------------------------------------------------------
 
-test('limits: OAUTH_LIMITS defaults are unchanged by this harness (plus the hourly new-workspace limits of open sign-up)', () => {
+test('limits: OAUTH_LIMITS defaults are unchanged by this harness (plus the hourly new-workspace limits of open sign-up and the unlock-failure reports)', () => {
   assert.deepEqual(OAUTH_LIMITS, {
-    authorize: 30, callback: 20, consent: 20, token: 60, register: 10, registerGlobal: 30, revoke: 30, metadata: 120, signupPerIp: 3, signupGlobal: 20,
+    authorize: 30, callback: 20, consent: 20, token: 60, register: 10, registerGlobal: 30, revoke: 30, metadata: 120, unlockReport: 20, signupPerIp: 3, signupGlobal: 20,
   });
 });
 
@@ -200,7 +200,8 @@ test('ChatGPT (CIMD, private_key_jwt preferred): consent shows chatgpt.com, then
   assert.ok(!/program on this computer/.test(html));
   const ok = await send({
     method: 'POST', path: '/oauth/consent', headers: { 'content-type': 'application/x-www-form-urlencoded', cookie },
-    body: new URLSearchParams({ txn: hidden(html, 'txn'), csrf: hidden(html, 'csrf'), decision: 'approve' }).toString(),
+    // The identity is a Sovra member: their page is the workspace chooser (docs/plans/2026-11-22-oauth-workspace-chooser.md).
+    body: new URLSearchParams({ txn: hidden(html, 'txn'), csrf: hidden(html, 'csrf'), decision: 'approve', workspace: 'work' }).toString(),
   });
   assert.equal(ok.status, 302);
   const back = new URL(String(ok.headers.location));

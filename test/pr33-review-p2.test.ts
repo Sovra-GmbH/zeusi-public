@@ -1,4 +1,4 @@
-// #33 review r1 P2s, pinned: P2-1 the team zeusi_startup path runs no emptiness (or person) query;
+// #33 review r1 P2s, pinned: P2-1 the Sovra zeusi_startup path runs no emptiness (or person) query;
 // P2-2 the `secret` kept-as-note reason; P2-3 the warning names decision, rule or focus entries.
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
@@ -17,7 +17,7 @@ import { safeMkdtemp } from './helpers/safe-tmp.ts';
 import { pgliteDb } from './pglite-db.ts';
 import { fakeGoogleKey } from './secret-fixtures.ts';
 
-test('P2-1: the team zeusi_startup runs no emptiness query and no person lookup (counting db)', async () => {
+test('P2-1: Sovra zeusi_startup runs no emptiness query and no person lookup (counting db)', async () => {
   const sdb = await pgliteDb();
   await migrate(sdb);
   const home = safeMkdtemp(join(tmpdir(), 'zeusi-p21-'));
@@ -43,7 +43,7 @@ test('P2-1: the team zeusi_startup runs no emptiness query and no person lookup 
     assert.notEqual(r.isError, true);
     assert.ok(seen.some((s) => s.includes('zeusi.facts_current')), 'the counter sees the startup queries');
     const extra = seen.filter((s) => /zeusi\.chunks|zeusi\.people WHERE handle|AS n FROM \(SELECT 1 FROM/.test(s));
-    assert.deepEqual(extra, [], 'no emptiness count and no person lookup on the team path');
+    assert.deepEqual(extra, [], 'no emptiness count and no person lookup on the Sovra path');
   } finally {
     await client.close();
     await server.close();

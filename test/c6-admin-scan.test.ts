@@ -100,15 +100,15 @@ test('item 1: a canary through commit (markdown + headed decision with Links:) a
     assert.deepEqual(s.stats, [], `${t === on ? 'on' : 'verified'}: no pg_stats value holds it`);
   }
 
-  // Indexes. A flipped workspace keeps two the team indexes on a plain column that C5's flip does not drop
+  // Indexes. A flipped workspace keeps two Sovra indexes on a plain column that C5's flip does not drop
   // (0002: chunks_text_sha on text_sha256, facts_subject on subject). On a sealed row both columns are NULL
   // (C5 KTD3, and the flip CHECK on `on`), so they index nothing: pinned below. A `verified` workspace also
   // still has the indexes C5's flip drops (tsv / HNSW / plain UNIQUEs / target index), again over NULLs only.
-  const TEAM_PLAIN_INDEXES = ['chunks_text_sha', 'facts_subject'];
-  assert.deepEqual(await plainIndexes(on), TEAM_PLAIN_INDEXES);
+  const WORK_LEFT = ['chunks_text_sha', 'facts_subject'];
+  assert.deepEqual(await plainIndexes(on), WORK_LEFT);
   const flipDropped = [...PLAIN_UNIQUES.map((u) => u.name), TSV_INDEX, HNSW_INDEX, TARGET_URI_INDEX];
   const pre = await plainIndexes(verified);
-  assert.ok(pre.every((x) => flipDropped.includes(x) || TEAM_PLAIN_INDEXES.includes(x)), JSON.stringify(pre));
+  assert.ok(pre.every((x) => flipDropped.includes(x) || WORK_LEFT.includes(x)), JSON.stringify(pre));
   for (const t of [on, verified]) {
     await asOwner(f.db, async () => {
       for (const s of OVERLAY_SPEC) {
@@ -119,7 +119,7 @@ test('item 1: a canary through commit (markdown + headed decision with Links:) a
     });
   }
   assert.equal((await f.dir.overlayStep(verified, 'flip', { dryRun: false })).outcome, 'applied');
-  assert.deepEqual(await plainIndexes(verified), TEAM_PLAIN_INDEXES);
+  assert.deepEqual(await plainIndexes(verified), WORK_LEFT);
   const after0 = await scan(verified);
   assert.deepEqual([after0.rows, after0.stats], [[], []]);
 });

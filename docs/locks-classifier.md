@@ -4,11 +4,11 @@ Status: built on branch `feat/session-start-gaps` (plan: `docs/plans/2026-11-18-
 
 ## Why
 
-`zeusi_startup` serves the **standing** rules: the current locks of notes under `STANDING_LOCK_PREFIXES` (`Work/ops/`, `Work/handbook/`), plus any lock whose note marks it with `standing_locks:` (see `docs/note-locks.md`, "Standing marker"). Northbank product locks (`Work/product/`, `Work/products/product/`, scope `product`) are none of these, so none of them appears at session start. Some are durable product rules ("never show raw venue codes"). Others are one-off PR, staging or approval decisions. Promoting all of them, or broadening the standing folders to all of Northbank, would put one-off decisions at the top of every session. The classifier proposes only the durable ones, using signals a reviewer can check.
+`zeusi_startup` serves the **standing** rules: the current locks of notes under `STANDING_LOCK_PREFIXES` (`Work/ops/`, `Work/handbook/`), plus any lock whose note marks it with `standing_locks:` (see `docs/note-locks.md`, "Standing marker"). Northbank product locks (`Work/product/`, `Work/products/product/`, scope `product`) are none of these, so none of them appears at session start. Some are durable product rules ("never show raw MT5 codes"). Others are one-off PR, staging or approval decisions. Promoting all of them, or broadening the standing folders to all of Northbank, would put one-off decisions at the top of every session. The classifier proposes only the durable ones, using signals a reviewer can check.
 
 ## What it does
 
-`zeusi locks classify --vault <root>` walks the vault offline. It uses the same walker as `locks lint`, so it never opens dot entries, symlinks, names of the walled person or seed-wall paths, and it skips hard links and files over 8 MiB. It resolves the lock lifecycle over every `Work/` note, so a supersession from any Work note counts. Then it classifies each lock item of a Northbank note. The first rule that matches decides:
+`zeusi locks classify --vault <root>` walks the vault offline. It uses the same walker as `locks lint`, so it never opens dot entries, symlinks, names of the walled person or seed-wall paths, and it skips hard links and files over 8 MiB. It resolves the lock lifecycle over every `Work/` note, so a supersession from any Sovra note counts. Then it classifies each lock item of a Northbank note. The first rule that matches decides:
 
 | # | Rule | Decision / reason |
 |---|---|---|
@@ -31,7 +31,7 @@ One-off classes (rule 4; all listed in the reason when several match):
 - `scoped_to_now`: "for this ...", already, currently, right now, as of.
 - `sequence`: the text starts with then, next, first, second or after that.
 - `specific`: an IP address, a number of 4 or more digits (logins, accounts; not a date), a decimal, or a currency amount.
-- `cross_scope`: the text names ClientCo. ClientCo work stays in scope `clientco`, and no Northbank rule is promoted on its account.
+- `cross_scope`: the text names CLIENT. CLIENT work stays in scope `client`, and no Northbank rule is promoted on its account.
 
 Durable signals (rule 5):
 
@@ -72,11 +72,11 @@ The write set is the saved preview set: same ids, same order. Tests in `test/loc
 
 - "--real marks EXACTLY the previewed set";
 - "--real --from <saved preview> writes exactly that set";
-- "a note edited or added after the saved dry run refuses the whole --real run". A second run writes nothing. The write touches **vault files only, never a database**. After it, the normal `zeusi ingest vault` (dry run first, then `--real` as today) carries the marker into `zeusi.notes.frontmatter`, because the file sha changed. `zeusi_startup` then serves those locks: they are ranked in scope `product` after `team`, within the token budget, or listed in `rules_remainder` (`docs/note-locks.md`). Unpromoted current locks stay available through `zeusi_context_for_task`.
+- "a note edited or added after the saved dry run refuses the whole --real run". A second run writes nothing. The write touches **vault files only, never a database**. After it, the normal `zeusi ingest vault` (dry run first, then `--real` as today) carries the marker into `zeusi.notes.frontmatter`, because the file sha changed. `zeusi_startup` then serves those locks: they are ranked in scope `product` after `work`, within the token budget, or listed in `rules_remainder` (`docs/note-locks.md`). Unpromoted current locks stay available through `zeusi_context_for_task`.
 
 To undo a promotion, delete the ordinal (or the whole `standing_locks:` line) from the note and re-ingest.
 
 ## Not done here
 
 - No `--real` run against the live vault, and no ingest of a marker into the hosted database. The operator steps and the preview counts are in the PR body.
-- ClientCo locks are not classified (report only, scope `clientco`).
+- CLIENT locks are not classified (report only, scope `client`).

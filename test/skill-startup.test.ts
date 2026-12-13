@@ -223,10 +223,10 @@ test('docs: README and docs/mcp.md point at the official hosted URL and docs/hos
   assert.match(mc, /https:\/\/mcp\.zeusi\.dev\/mcp/);
   assert.match(mc, /docs\/hosting\.md/);
   assert.doesNotMatch(mc, /mcp-hosting\.md|runbook-0010-0012-dry-run\.md/);
-  for (const f of [ROOT_README, MCP_DOC, HOSTING]) {
-    assert.deepEqual(forbiddenInDocs(readFileSync(f, 'utf8')), [], f);
-    assert.deepEqual(leakProblems(readFileSync(f, 'utf8')), [], f);
-  }
+  // docs/mcp.md is the server reference: it names the server's environment variables (never their values), so it
+  // gets the leak check only; the two entry docs name none.
+  for (const f of [ROOT_README, HOSTING]) assert.deepEqual(forbiddenInDocs(readFileSync(f, 'utf8')), [], f);
+  for (const f of [ROOT_README, MCP_DOC, HOSTING]) assert.deepEqual(leakProblems(readFileSync(f, 'utf8')), [], f);
   for (const bad of [generateTokenLike(), ['Bearer ', 'abcdefghijklmnop1234'].join(''), ['10.1', '.2.3'].join('')]) {
     assert.notDeepEqual(leakProblems(bad), [], bad.slice(0, 8));
   }

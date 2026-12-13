@@ -6,7 +6,7 @@
 //   * stderr (everything the process wrote to it during the run),
 //   * the MCP request log (and every line keeps exactly the allowlisted fields, src/mcp-log.ts),
 //   * the sign-in audit and the workspace-write audit,
-//   * the feedback ledgers (the team's and the workspace's),
+//   * the feedback ledgers (Sovra's and the workspace's),
 //   * the preview work root, while the preview is pending and after commit / sync.
 // Controls make sure the canary really travelled: it is stored in the workspace, it is in the hit's
 // source_uri (so a plain-uri ledger would fail), and the work root really holds the pending preview.
@@ -22,7 +22,7 @@ import { LOG_FIELDS } from '../src/mcp-log.ts';
 import { WorkspaceWrites } from '../src/workspace-write.ts';
 import { callTool, mcpPost, serviceHome, signIn, startTenantHosted, toolJson, type TenantHarness } from './helpers/hosted-tenants.ts';
 import { safeMkdtemp } from './helpers/safe-tmp.ts';
-import { asOwner, plantTeam, tenantTestDb } from './helpers/tenant-fixture.ts';
+import { asOwner, plantWork, tenantTestDb } from './helpers/tenant-fixture.ts';
 
 const CANARY = 'wombatcanary7c2x9q';
 const CANARY_B = Buffer.from(CANARY, 'utf8');
@@ -66,7 +66,7 @@ before(async () => {
   }) as typeof process.stderr.write;
   restoreStderr = () => { process.stderr.write = orig; };
   db = await tenantTestDb({ writer: true });
-  await plantTeam(db);
+  await plantWork(db);
   home = serviceHome();
   workRoot = join(safeMkdtemp(join(tmpdir(), 'zeusi-c2-work-')), 'workspace-import');
   h = await startTenantHosted({
@@ -162,7 +162,7 @@ test('item 7: the canary goes through preview, commit, sync, search, feedback, s
   for (const line of h.wsAudits) assert.ok(!line.includes(CANARY), `workspace audit: ${line}`);
 
   const ledgers = scanTree(join(home, '.zeusi'));
-  assert.deepEqual(ledgers.hit, [], 'feedback ledgers (the team and workspace) and every other file under the data dir');
+  assert.deepEqual(ledgers.hit, [], 'feedback ledgers (Sovra and workspace) and every other file under the data dir');
   const mine = readFileSync(workspaceFeedbackPath(join(home, '.zeusi', 'search-feedback.jsonl'), tenant), 'utf8').trim().split('\n').map((l) => JSON.parse(l) as Record<string, unknown>);
   assert.equal(mine.length, 2, 'control: both feedback calls (search and context_for_task) were recorded in the workspace ledger');
   for (const l of mine) {

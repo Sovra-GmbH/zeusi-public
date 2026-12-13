@@ -73,24 +73,62 @@ Query embeds are billed, but the search role is read-only, so they **cannot** be
 
 These are local and best effort: deleting the file resets the local count. The real safety net is a **separate OpenAI project for the box with its own budget limit**, set in the OpenAI dashboard (KTD16). At the assumed volume, 100 searches a day × 20 tokens, query spend is about $0.0012 a month.
 
+## Meaning search in encrypted personal workspaces (local model, no OpenAI)
+
+Owner decision of 4 Dec 2026 (D3 of `docs/plans/2026-11-18-zeusi-workspace-encryption.md`). Plan, security argument and measurements: `docs/plans/2026-12-04-local-semantic-personal.md`. Nothing in this section sends text, a query or a vector to OpenAI or any other network endpoint.
+
+- **Model.** `Xenova/bge-small-en-v1.5`, int8 (`onnx/model_quantized.onnx`), 384 dimensions, CLS pooling, unit length. Queries get the model's search instruction; passages do not. It is pinned to one revision, with the size and sha256 of every file it loads (`src/local-embed-model.ts`). The image build downloads and checks the files (`scripts/fetch-model.ts`) and runs a smoke query in both Docker stages. The server checks the files again before it loads them. At runtime the library may not fetch anything (`allowRemoteModels = false`, local files only), and the worker thread refuses every network call.
+- **Where it runs.** One worker thread per server process (`src/local-embed-worker.ts`), started on first use. Queries go before passages. These limits bound it (`LOCAL_EMBED_BOUNDS` in `src/local-embed.ts`):
+  - a per-item timeout (15 s) and a load timeout (30 s);
+  - a passage waits for the model (still loading, or busy) at most what is left of its write's budget, so a write never waits for the load;
+  - a passage budget per write transaction (3 s) and per write call (15 s);
+  - a process-wide cap of 20 s of passage embedding per rolling minute.
+
+  If the model cannot load or stops answering, the server logs one line with a code (never a text), and search uses words only until restart.
+- **Where vectors live.** At rest, only inside the sealed B1 index layers (`B1L2` in `src/b1-index.ts`), under the existing index AAD. Each passage has one int8 vector and one scale, keyed by chunk id together with a digest of the passage input. A vector is never a column (`chunks.embedding` stays NULL), never in pgvector, never in a file or a log. In memory, it exists only inside the unlocked B1 cache entry; it is counted in that entry's bytes and zero-filled when the entry is evicted.
+- **Writes.** A sealed write embeds its own passages, reuses an unchanged passage's vector by digest, and backfills up to 256 older passages, newest first. A model error, a budget cut or the switch being off never fails the write. Those passages stay on the manifest's todo list, and `HookStats.vectorsMissed` counts them. An older row that does not open is skipped and leaves the todo list; the other rows are still backfilled.
+- **Search.** On the sealed read route, `zeusi_search` ranks the stored vectors against the query vector by cosine. Each hit then goes through the same scope filter, row fetch, output wall and secret guard as a word hit.
+  - `hybrid` (the default) fuses the meaning top 50 with the word top 50 (RRF, k = 60). `hybrid: false` is meaning only.
+  - Decisions stay word-matched.
+  - Each request fills up to 32 passages that have no vector, in memory only, within 1 s. A row that does not open is skipped (one stderr line, a code and a count): search still answers, and a word hit on that row still fails closed.
+  - The result carries `coverage: { passages, indexed }`.
+  - When meaning search cannot run, the search is word-only, with a notice from `src/local-embed-copy.ts`.
+- **Switch.** `ZEUSI_LOCAL_EMBED`: unset or `on` means on; `off` means off. Any other value means off, with one loud line that names the variable. `ZEUSI_LOCAL_EMBED_DIR` overrides the model directory (default `/app/models`). The startup line reports `local meaning search on`, `off` or `unavailable (<code>)`.
+- **Not covered.**
+  - Plain personal workspaces (`enc_state` off or enrolled) stay word-only: their vectors could only live in a plain column.
+  - The Sovra workspace keeps the OpenAI path above, unchanged.
+  - The model is English. Meaning search across German and English is weak; word search still covers every language.
+
 ## Read-only role password (narrow exception)
 
 `zeusi_box_ro` and **only** that login can take its password from `ZEUSI_NEON_BOX_RO_PASSWORD`. The match is on the service file's `user=`, not the service name. This is a deliberate exception to "no DB credentials from env", so that a sandboxed agent on the box can search without a `~/.pgpass`. Otherwise `~/.pgpass` or the Keychain is used, as before. See `docs/roles.md`.
 
 ## Cost estimate (offline, count-only)
 
-`zeusi embed --estimate [--config f] [--notes-per-day n]` runs the importer's own pipeline in dry-run mode: no DB, no network, files read-only. A numbers-only observer sums the tokens of each admitted chunk's embedded string. Run it on your own vault and config before a real embed. The printed token and USD figures are an estimate only.
+`zeusi embed --estimate [--config f] [--notes-per-day n]` runs the importer's own pipeline in dry-run mode: no DB, no network, files read-only. A numbers-only observer sums the tokens of each admitted chunk's embedded string. (b) was defined before 0010 as the same run with the CLIENT-named seed hard rules lifted and a `CLIENT/**/*.md` source added, minus (a). **0010 and 0011 are now on main:** the seed wall has no CLIENT-named hard rule left, so (b) lifts nothing and, with a config that already has a CLIENT source (the example config's `vault-client`), adds nothing. The numbers below are the 14 Nov 2026 run against the 0009 wall, kept as a historical bound; (a) with the current wall is what `--estimate` prints today.
 
-- Multiply the estimate by a safety factor (for example 2) when you set an OpenAI project budget.
-- **Steady state:** `--notes-per-day` projects ongoing re-embeds. This is an upper bound, because every chunk of a changed note is counted as re-embedded, while unchanged chunks are actually reused.
-- **Query embeds** go to the local ledger, not to `embed_usage`. The local and project caps guard against runaway loops, not against normal use.
+The run was on `~/KnowledgeVault` on 14 Nov 2026, with `config/sources.example.toml` and the root made absolute:
 
-## What the operator must do before a real run
+| | notes | chunks | tokens (est.) | USD (est.) | worst-case tokens | USD worst case |
+|---|---:|---:|---:|---:|---:|---:|
+| (a) current wall (main) | 294 | 1,876 | 282,312 | $0.005646 | 1,142,620 | $0.022852 |
+| (b) CLIENT-admitted extra (0009 wall, historical bound) | 22 | 203 | 57,556 | $0.001151 | 232,228 | $0.004645 |
+| (a)+(b) | 316 | 2,079 | 339,868 | $0.006797 | 1,374,848 | $0.027497 |
+| (a)+(b) × safety factor 2 | | | 679,736 | **$0.013595** | | |
 
-1. Create an EU data-residency OpenAI project with a project budget limit, then put the key in `ZEUSI_OPENAI_API_KEY` on the machine that embeds (and a separate project and key for hosted search, if you run one).
+- (a) matches ingest run 10 exactly: 294 notes, 1,876 chunks, 199 quarantined.
+- With the safety factor of 2, the total is **0.27 % of the $5.00 monthly cap**. Even the byte worst case, $0.0275, is 0.55 %.
+- **Steady state:** assume N = 10 new or changed notes per day from the nightly journal, Zeus HQ chat and project syncs. At 6.58 chunks per note and 163.5 tokens per chunk over 30 days, that is about 322,660 tokens, or **$0.0065 a month**. This is an upper bound, because every chunk of a changed note is counted as re-embedded, while unchanged chunks are actually reused.
+- **Query embeds:** 100 searches a day × 20 tokens comes to about **$0.0012 a month**. These go to the local ledger, not to `embed_usage`.
+
+The cap therefore guards against runaway loops, not against normal use, as KTD5 intends.
+
+## What the owner must do before a real run
+
+1. Create the EU data-residency OpenAI project with a project budget limit, then put the key in `ZEUSI_OPENAI_API_KEY` on the Mini (and a separate project and key for the box search).
 2. **Prerequisites, in this order** (`embed --dry-run` and `--real` refuse, sending and reading nothing, until the first holds: they run the same wall-readiness check as real ingest, migrations 0006–0011 and every seed rule):
    1. apply migrations 0010 and 0011 (GO, snapshot, branch first; README "Setup");
-   2. run the documented Plankiva retraction (`docs/wall.md`, "Retraction of Plankiva rows already ingested"), as the operator;
+   2. run the documented Plaankiva retraction (`docs/wall.md`, "Retraction of Plaankiva rows already ingested"), as owner, by HQ;
    3. `node scripts/exclusion-scan.ts zeusi_backup` must print `RESULT: 0 matching rows`;
    4. `zeusi wall audit` must return 0 rows.
 

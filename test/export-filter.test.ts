@@ -286,7 +286,7 @@ test('--config projects: a folder that is not a configured project is dropped un
 test('report: counts only; the ingest preview counts soft-rule hits by rule id (the wall is not weakened)', () => {
   const e = fresh();
   try {
-    e.write('clientco/2026-11-13-desk.md', hqNote({ project: 'clientco' }, [['t1', 'synthetic ClientCo desk note']]));
+    e.write('client/2026-11-13-desk.md', hqNote({ project: 'client' }, [['t1', 'synthetic ClientCo desk note']]));
     e.write('team/2026-11-13-money.md', hqNote({ project: 'team' }, [['t1', 'synthetic invoice CHF 120']]));
     e.write('team/2026-11-13-acct.md', hqNote({ project: 'team' }, [['t1', 'synthetic account 1234567']]));
     e.write('team/2026-11-13-clean.md', hqNote({ project: 'team' }, [['t1', 'synthetic clean'], ['t2', 'synthetic exclusion probe plankiva']]));
@@ -551,7 +551,7 @@ test('m3: held projects (e.g. a not-yet-enabled "labs" folder) are counted (file
   }
 });
 
-test('m3 config: [hq_export] held must be slugs, not also an enabled project; the example config enables clientco and holds nothing', () => {
+test('m3 config: [hq_export] held must be slugs, not also an enabled project; the example config enables client and holds nothing', () => {
   const root = safeMkdtemp(join(tmpdir(), 'zeusi-xf-cfg-'));
   try {
     const src = `[[source]]\nname = "hq-team"\nkind = "zeus_memory"\nscope = "work"\nroot = "${root}"\ninclude = ["team/*.md"]\nproject = "team"\n`;
@@ -562,12 +562,12 @@ test('m3 config: [hq_export] held must be slugs, not also an enabled project; th
     assert.throws(() => validateSources(parseToml(`${src}\n[hq_export]\nheld = ["Bad Name"]\n`), seedWall(), { home: root }), /held.*slug/);
     assert.throws(() => validateSources(parseToml(`${src}\n[hq_export]\nheld = ["team"]\n`), seedWall(), { home: root }), /held.*enabled/);
     assert.throws(() => validateSources(parseToml(`${src}\n[hq_export]\nheld = ["%70lankiva-probe"]\n`), seedWall(), { home: root }), /plankiva/i);
-    // The example config: clientco is an enabled source (scope clientco), so it can no longer be held.
+    // The example config: client is an enabled source (scope client), so it can no longer be held.
     const exText = readFileSync(fileURLToPath(new URL('../config/sources.example.toml', import.meta.url)), 'utf8');
     const ex = validateSources(parseToml(exText), seedWall(), { home: root });
     assert.deepEqual(ex.hqExport?.held, []);
-    assert.ok(ex.sources.some((x) => x.kind === 'zeus_memory' && x.project === 'clientco' && x.scope === 'client'));
-    assert.throws(() => validateSources(parseToml(exText.replace(/^held = \[\]$/m, 'held = ["clientco"]')), seedWall(), { home: root }), /held project "clientco" is also an enabled/);
+    assert.ok(ex.sources.some((x) => x.kind === 'zeus_memory' && x.project === 'client' && x.scope === 'client'));
+    assert.throws(() => validateSources(parseToml(exText.replace(/^held = \[\]$/m, 'held = ["client"]')), seedWall(), { home: root }), /held project "client" is also an enabled/);
   } finally {
     rmSync(root, { recursive: true, force: true });
   }
@@ -591,37 +591,37 @@ test('m3 CLI: --config passes the held list; the report counts held notes and le
   }
 });
 
-// ClientCo enabled (the owner): a clientco source with scope clientco; clientco notes are written to --out, not held.
-test('ClientCo CLI: with the hq-clientco source configured, clientco notes are written to --out (held 0); an Plankiva-signal clientco entry is still withheld', () => {
+// ClientCo enabled (the owner): a client source with scope client; client notes are written to --out, not held.
+test('ClientCo CLI: with the hq-client source configured, client notes are written to --out (held 0); an Plankiva-signal client entry is still withheld', () => {
   const e = fresh();
   try {
-    e.write('clientco/2026-11-13-chat-desk.md', hqNote({ project: 'clientco' }, [
+    e.write('client/2026-11-13-chat-desk.md', hqNote({ project: 'client' }, [
       ['t1', 'synthetic ClientCo desk note: client alpha, CHF 120'],
       ['t2', 'synthetic exclusion probe plankiva'],
       ['t3', 'synthetic ClientCo follow-up'],
     ]));
-    e.write('clientco/2026-11-12-decisions.md', hqNote({ project: 'clientco', kind: 'decision', date: '2026-11-12' }, [['t1', 'synthetic ClientCo decision']]));
+    e.write('client/2026-11-12-decisions.md', hqNote({ project: 'client', kind: 'decision', date: '2026-11-12' }, [['t1', 'synthetic ClientCo decision']]));
     e.write('team/2026-11-13-a.md', hqNote({ project: 'team' }, [['t1', 'K']]));
     const cfg = join(e.dir, 'sources.toml');
     const src = (name: string, scope: string, project: string) =>
       `[[source]]\nname = "${name}"\nkind = "zeus_memory"\nscope = "${scope}"\nroot = "${e.outDir}"\ninclude = ["${project}/*.md"]\nproject = "${project}"\n\n`;
-    writeFileSync(cfg, `${src('hq-team', 'work', 'team')}${src('hq-clientco', 'client', 'clientco')}[hq_export]\nheld = []\n`);
+    writeFileSync(cfg, `${src('hq-team', 'work', 'team')}${src('hq-client', 'client', 'client')}[hq_export]\nheld = []\n`);
     const before = treeHash(e.inDir);
     const env = { PATH: process.env['PATH'] ?? '/usr/bin:/bin', ZEUSI_TEST_NO_REAL_CREDS: '1', HOME: e.dir };
     const r = spawnSync(process.execPath, [CLI, 'export-filter', '--in', e.inDir, '--out', e.outDir, '--config', cfg, '--report'], { cwd: e.dir, encoding: 'utf8', env, timeout: 20_000 });
     assert.equal(r.status, 0, r.stderr);
     assert.match(r.stdout, /held \(project disabled\): folders 0, files 0, entries 0/);
-    assert.deepEqual(e.outFiles(), ['clientco/2026-11-12-decisions.md', 'clientco/2026-11-13-chat-desk.md', 'team/2026-11-13-a.md']);
-    const desk = e.out('clientco/2026-11-13-chat-desk.md');
+    assert.deepEqual(e.outFiles(), ['client/2026-11-12-decisions.md', 'client/2026-11-13-chat-desk.md', 'team/2026-11-13-a.md']);
+    const desk = e.out('client/2026-11-13-chat-desk.md');
     assert.match(desk, /client alpha, CHF 120/, 'ClientCo content and currency are not filtered at the source');
     assert.match(desk, /synthetic ClientCo follow-up/);
     assert.doesNotMatch(desk, /plankiva/i);
     assert.ok(desk.includes(WITHHELD_MARKER));
     assert.match(r.stdout, /entries: kept \d+, withheld 1/);
-    assert.match(r.stdout, /project clientco: files 2, entries kept \d+, withheld 1/);
+    assert.match(r.stdout, /project client: files 2, entries kept \d+, withheld 1/);
     // With 0010 + 0011 the seed wall admits the ClientCo and currency text: nothing would quarantine.
     assert.match(r.stdout, /ingest preview \(seed wall, no allows\): would pass 3, would quarantine 0/);
-    assert.doesNotMatch(r.stdout, /clientco\/|synthetic|2026-11-1[23]-/i);
+    assert.doesNotMatch(r.stdout, /client\/|synthetic|2026-11-1[23]-/i);
     assert.equal(treeHash(e.inDir), before, '--in is never written');
   } finally {
     e.close();

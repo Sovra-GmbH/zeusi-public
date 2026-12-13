@@ -40,7 +40,7 @@ const quarantine = async (db: Db) => (await db.query<Q>(
 test('owner SQL file is outside migrations/ and carries the yes-needed header', () => {
   assert.ok(!readdirSync(MIGRATIONS_DIR).some((f) => f.includes('quarantine-lifted')), 'migrate never applies it');
   const src = readFileSync(OWNER_SQL, 'utf8');
-  assert.match(src, /NEEDS THE OPERATOR'S EXPLICIT YES/);
+  assert.match(src, /NEEDS OWNER'S EXPLICIT YES/);
   assert.match(src, /NO content/);
   const m11 = readFileSync(join(MIGRATIONS_DIR, M0011), 'utf8').replace(/--.*$/gm, '');
   assert.doesNotMatch(m11, /DELETE\s+FROM\s+zeusi\.quarantine/i, '0011 deletes no quarantine row');

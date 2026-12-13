@@ -3,17 +3,21 @@
 // One importer, two source families, the SAME gates (path gate, content gate, trigger
 // backstop, deletion guard, advisory lock, ingest_runs):
 //   * VAULT_PROFILE: KnowledgeVault notes (U5). Unchanged behaviour.
-//   * HQ_PROFILE: the Zeus HQ export folder (docs/hq-sync.md): HQ chat, project
+//   * HQ_PROFILE: the Zeus HQ export folder (docs/zeus-hq-sync.md): HQ chat, project
 //     histories, journal and Zeus memory, written nightly as dated markdown notes and
 //     cleaned by `zeusi export-filter`. source_kind zeus_memory (0001; no migration),
 //     uri scheme `hq:`, vault_path `hq:<project>/<file>` (the UNIQUE column is shared
 //     with vault notes; VAULT_PROFILE refuses a vault path starting with `hq:`), its own
 //     importer name `hq-sync` (own lock, own ingest_runs rows: KTD13 freshness per importer).
-//     The `clientco/` folder is admitted only through its own scope client source (hqScopeProblem).
+//     The `client/` folder is admitted only through its own scope client source (hqScopeProblem).
 //   * IMPORT_PROFILE: first-run onboarding (`zeusi import`, src/import-run.ts). The staged and
 //     export-filtered HQ layout, source_kind manual (0001; no migration), uri scheme `import:`,
 //     its own importer name `onboard-import`, and `deletes: false`: one import never marks the
 //     notes of an earlier import deleted.
+//   * IMPORT_TREE_PROFILE: IMPORT_PROFILE for a run whose notes keep their relative path
+//     (`<project>/<path>`, the hosted workspace upload; docs/plans/2026-12-01-bulk-import-preview.md
+//     KTD4). Only the layout check differs (importTreeFormatProblem); the frontmatter rule, the gates,
+//     the uri scheme, the stored prefix and `deletes: false` are IMPORT_PROFILE's.
 
 import type { Frontmatter } from './vault.ts';
 
@@ -75,6 +79,25 @@ function realDay(s: string): boolean {
 const str = (v: unknown): string | null => (typeof v === 'string' && v.trim() !== '' ? v.trim() : null);
 
 /**
+ * The HQ frontmatter rule (one owner for both layouts): `project` == the project folder, `kind` in
+ * HQ_KINDS, `date` == the file-name date (flat layout) or a real day (tree layout: `fileDate` null),
+ * a `title` and a `source`. Returns a safe reason.
+ */
+function hqFrontmatterProblem(folder: string, fm: Frontmatter | null, fileDate: string | null): string | null {
+  if (fm === null) return 'hq export: no frontmatter';
+  if (str(fm['project']) !== folder) return 'hq export: frontmatter project differs from the folder';
+  const kind = str(fm['kind']);
+  if (kind === null || !(HQ_KINDS as readonly string[]).includes(kind)) return 'hq export: kind is not chat|journal|memory|decision';
+  const date = str(fm['date']);
+  if (fileDate !== null ? date !== fileDate : date === null || !realDay(date)) {
+    return fileDate !== null ? 'hq export: frontmatter date differs from the file name' : 'import tree: frontmatter date is not a day';
+  }
+  if (str(fm['title']) === null) return 'hq export: title missing';
+  if (str(fm['source']) === null) return 'hq export: source missing';
+  return null;
+}
+
+/**
  * HQ export layout check: `<project>/YYYY-MM-DD-<slug>.md`, frontmatter with
  * `project` == folder (== the source's `project` when set), `kind` in HQ_KINDS,
  * `date` == the file-name date, a `source` and a `title`. Returns a safe reason.
@@ -87,27 +110,36 @@ export function hqFormatProblem(rel: string, fm: Frontmatter | null, project: st
   const m = HQ_FILE_RE.exec(file);
   if (!m || !realDay(m[1]!)) return 'hq export: file name is not YYYY-MM-DD-<slug>.md';
   if (project !== null && project !== folder) return 'hq export: folder differs from the source project';
-  if (fm === null) return 'hq export: no frontmatter';
-  if (str(fm['project']) !== folder) return 'hq export: frontmatter project differs from the folder';
-  const kind = str(fm['kind']);
-  if (kind === null || !(HQ_KINDS as readonly string[]).includes(kind)) return 'hq export: kind is not chat|journal|memory|decision';
-  if (str(fm['date']) !== m[1]) return 'hq export: frontmatter date differs from the file name';
-  if (str(fm['title']) === null) return 'hq export: title missing';
-  if (str(fm['source']) === null) return 'hq export: source missing';
-  return null;
+  return hqFrontmatterProblem(folder, fm, m[1]!);
 }
 
 /**
- * ClientCo (the owner: ClientCo goes into Zeusi with its own scope): an HQ note of the
- * `clientco/` folder is admitted ONLY through a configured scope "client" source, and only with scope
- * client; a clientco/ note matched by any other source (a wide glob) is refused, never stored under
- * team or product. The Plankiva exclusion and every hard wall rule still apply after this.
+ * Tree layout check (IMPORT_TREE_PROFILE): `<project>/<path>.md` with a slug project folder and at least
+ * one more segment, no empty or dot segment, a `.md` file (any case), the folder == the source's
+ * `project` when set, then the HQ frontmatter rule with `date` a real day. Returns a safe reason.
+ */
+export function importTreeFormatProblem(rel: string, fm: Frontmatter | null, project: string | null): string | null {
+  const parts = rel.split('/');
+  if (parts.length < 2) return 'import tree: not <project>/<path>';
+  const folder = parts[0]!;
+  if (!HQ_PROJECT_RE.test(folder)) return 'import tree: project folder is not a slug';
+  if (parts.some((x) => x === '' || x.startsWith('.'))) return 'import tree: an empty or dot path segment';
+  if (!/\.md$/i.test(parts[parts.length - 1]!)) return 'import tree: not a .md file';
+  if (project !== null && project !== folder) return 'import tree: folder differs from the source project';
+  return hqFrontmatterProblem(folder, fm, null);
+}
+
+/**
+ * CLIENT (the owner, 15 Nov 2026 01:09: CLIENT goes into Zeusi with its own scope): an HQ note of the
+ * `client/` folder is admitted ONLY through a configured scope "client" source, and only with scope
+ * client; a client/ note matched by any other source (a wide glob) is refused, never stored under
+ * work or product. The Plankiva exclusion and every hard wall rule still apply after this.
  */
 export function hqScopeProblem(rel: string, scope: string, sourceScopes: readonly string[]): string | null {
-  const clientcoFolder = (rel.split('/')[0] ?? '').toLowerCase() === 'clientco';
-  if (!clientcoFolder && scope !== 'client') return null;
-  if (clientcoFolder && scope === 'client' && sourceScopes.includes('client')) return null;
-  return 'hq export: the clientco folder is admitted only through its own scope client source';
+  const clientFolder = (rel.split('/')[0] ?? '').toLowerCase() === 'client';
+  if (!clientFolder && scope !== 'client') return null;
+  if (clientFolder && scope === 'client' && sourceScopes.includes('client')) return null;
+  return 'hq export: the client folder is admitted only through its own scope client source';
 }
 
 export const HQ_PROFILE: ImportProfile = {
@@ -123,3 +155,6 @@ export const IMPORT_PROFILE: ImportProfile = {
   scopeProblem: hqScopeProblem,
   deletes: false,
 };
+
+/** IMPORT_PROFILE for notes that keep their relative path (`<project>/<path>`): only the layout check differs. */
+export const IMPORT_TREE_PROFILE: ImportProfile = { ...IMPORT_PROFILE, formatProblem: importTreeFormatProblem };

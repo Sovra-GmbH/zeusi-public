@@ -1,5 +1,5 @@
 // Test-only fixture for personal workspaces (docs/plans/2026-11-18-open-signup-workspaces-plan.md):
-// PGlite with every migration, the owner SQL for the two workspace logins, and the shared-schema rows that
+// PGlite with every migration, the owner SQL for the two workspace logins, and Sovra-like rows that
 // carry a unique marker so a leak is a plain substring match. Logins are emulated with
 // SET SESSION AUTHORIZATION, so session_user is the real login and SET ROLE checks real membership
 // (a plain SET ROLE from the superuser would allow any role). No network, no Neon.
@@ -17,13 +17,13 @@ export const OWNER_SQL = fileURLToPath(new URL('../../scripts/owner-sql/tenant-r
 /** The writer login (PR 2, docs/plans/2026-11-18-workspace-write-import-plan.md KTD3). */
 export const WRITER_OWNER_SQL = fileURLToPath(new URL('../../scripts/owner-sql/tenant-writer-role.sql', import.meta.url));
 export const SHA = 'ab'.repeat(32);
-/** In every planted shared-schema row (note body, chunk, fact rule, focus, decision, lock). One lexical token. */
-export const TEAM_MARKER = 'quokkateammarker';
+/** In every planted Sovra row (note body, chunk, fact rule, focus, decision, lock). One lexical token. */
+export const WORK_MARKER = 'quokkaworkmarker';
 /** The walled name, built at runtime (never a literal in the repo). */
 export const WALLED = ['Plan', 'kiva'].join('');
-export const TEAM_NOTE_URI = 'vault:Work/research/team-secret-plan.md';
-export const TEAM_LOCK_URI = 'vault:Work/ops/team-standing.md';
-export const TEAM_DECISION_URI = 'test:team-decision-quokka';
+export const WORK_NOTE_URI = 'vault:Work/research/work-secret-plan.md';
+export const WORK_LOCK_URI = 'vault:Work/ops/work-standing.md';
+export const WORK_DECISION_URI = 'test:work-decision-quokka';
 
 export async function tenantTestDb(o: { writer?: boolean } = {}): Promise<Db & { raw: Awaited<ReturnType<typeof pgliteDb>>['raw'] }> {
   const db = await pgliteDb();
@@ -60,55 +60,55 @@ export async function asOwner<T>(db: Db, fn: () => Promise<T>): Promise<T> {
   return fn();
 }
 
-export interface PlantedTeam {
+export interface PlantedWork {
   run: number;
   noteId: number;
   decisionId: number;
 }
 
 /**
- * the shared rows in schema zeusi, each carrying TEAM_MARKER: a standing lock note (a startup rule), a
- * note with a chunk, a walled chunk (it would be withheld for a team reader: a side channel if it
+ * Sovra rows in schema zeusi, each carrying WORK_MARKER: a standing lock note (a startup rule), a
+ * note with a chunk, a walled chunk (it would be withheld for a Sovra reader: a side channel if it
  * were ever counted for anyone else), a fact rule, a focus fact and a decision. Inserted as the owner
  * with the chunk wall trigger off for the walled row only.
  */
-export async function plantTeam(db: Db): Promise<PlantedTeam> {
+export async function plantWork(db: Db): Promise<PlantedWork> {
   return asOwner(db, async () => {
     const run = (await db.query<{ id: number }>(`INSERT INTO zeusi.ingest_runs (importer, host, mode) VALUES ('test', 'mini', 'manual') RETURNING id::int AS id`)).rows[0]!.id;
     await db.query(
       `INSERT INTO zeusi.notes (vault_path, title, frontmatter, body, file_mtime, scope, source_kind, source_uri, source_ts, source_sha256, ingest_run_id)
-       VALUES ('Work/ops/team-standing.md', 'the team standing', $1::jsonb, $2, now(), 'work', 'vault_note', $3, now(), decode($4, 'hex'), $5)`,
-      [JSON.stringify({ locks: [`never ship on friday ${TEAM_MARKER}`] }), `standing ${TEAM_MARKER}`, TEAM_LOCK_URI, SHA, run]);
+       VALUES ('Work/ops/work-standing.md', 'Sovra standing', $1::jsonb, $2, now(), 'work', 'vault_note', $3, now(), decode($4, 'hex'), $5)`,
+      [JSON.stringify({ locks: [`never ship on friday ${WORK_MARKER}`] }), `standing ${WORK_MARKER}`, WORK_LOCK_URI, SHA, run]);
     const noteId = (await db.query<{ id: number }>(
       `INSERT INTO zeusi.notes (vault_path, title, body, file_mtime, scope, source_kind, source_uri, source_ts, source_sha256, ingest_run_id)
-       VALUES ('Work/research/team-secret-plan.md', 'the team secret plan', $1, now(), 'work', 'vault_note', $2, now(), decode($3, 'hex'), $4)
-       RETURNING id::int AS id`, [`plan body ${TEAM_MARKER}`, TEAM_NOTE_URI, SHA, run])).rows[0]!.id;
+       VALUES ('Work/research/work-secret-plan.md', 'Sovra secret plan', $1, now(), 'work', 'vault_note', $2, now(), decode($3, 'hex'), $4)
+       RETURNING id::int AS id`, [`plan body ${WORK_MARKER}`, WORK_NOTE_URI, SHA, run])).rows[0]!.id;
     await db.query(
       `INSERT INTO zeusi.chunks (note_id, chunk_index, heading_path, text, text_sha256, token_count, source_uri)
-       VALUES ($1, 0, 'Plan', $2, sha256(convert_to($2, 'UTF8')), 5, $3)`, [noteId, `team chunk ${TEAM_MARKER} launch pricing`, `${TEAM_NOTE_URI}#c0`]);
+       VALUES ($1, 0, 'Plan', $2, sha256(convert_to($2, 'UTF8')), 5, $3)`, [noteId, `work chunk ${WORK_MARKER} launch pricing`, `${WORK_NOTE_URI}#c0`]);
     await db.exec('ALTER TABLE zeusi.chunks DISABLE TRIGGER zeusi_90_wall');
     try {
       await db.query(
         `INSERT INTO zeusi.chunks (note_id, chunk_index, heading_path, text, text_sha256, token_count, source_uri)
-         VALUES ($1, 1, 'Walled', $2, sha256(convert_to($2, 'UTF8')), 5, $3)`, [noteId, `walled ${TEAM_MARKER} ${WALLED} probe`, `${TEAM_NOTE_URI}#c1`]);
+         VALUES ($1, 1, 'Walled', $2, sha256(convert_to($2, 'UTF8')), 5, $3)`, [noteId, `walled ${WORK_MARKER} ${WALLED} probe`, `${WORK_NOTE_URI}#c1`]);
     } finally {
       await db.exec('ALTER TABLE zeusi.chunks ENABLE TRIGGER zeusi_90_wall');
     }
-    for (const [kind, subject] of [['rule', 'team.rule'], ['state', 'team.focus']] as const) {
+    for (const [kind, subject] of [['rule', 'work.rule'], ['state', 'work.focus']] as const) {
       await db.query(
         `INSERT INTO zeusi.facts (kind, subject, text, scope, source_kind, source_uri, source_ts, source_sha256, ingest_run_id)
          VALUES ($1, $2, $3, 'work', 'manual', $4, now(), decode($5, 'hex'), $6)`,
-        [kind, subject, `${kind} ${TEAM_MARKER}`, `test:team-${kind}`, SHA, run]);
+        [kind, subject, `${kind} ${WORK_MARKER}`, `test:work-${kind}`, SHA, run]);
     }
     await db.query(
       `INSERT INTO zeusi.people (handle, display_name, kind, org, scope, source_kind, source_uri, source_ts, source_sha256, ingest_run_id)
-       VALUES ('team-owner', 'the team Owner', 'human', 'work', 'work', 'manual', 'manual:people/team-owner', now(), decode($1, 'hex'), $2)`, [SHA, run]);
+       VALUES ('work-owner', 'Sovra Owner', 'human', 'work', 'work', 'manual', 'manual:people/work-owner', now(), decode($1, 'hex'), $2)`, [SHA, run]);
     const decisionId = (await db.query<{ id: number }>(
       `INSERT INTO zeusi.decisions (kind, who_id, said_at, said_at_precision, exact_words, exact_words_verbatim, applies_to,
                                     scope, source_kind, source_uri, source_ts, source_sha256, ingest_run_id)
-       VALUES ('lock', (SELECT id FROM zeusi.people WHERE handle = 'team-owner'), now(), 'minute', $1, true, '{pricing,launch}',
+       VALUES ('lock', (SELECT id FROM zeusi.people WHERE handle = 'work-owner'), now(), 'minute', $1, true, '{pricing,launch}',
                'work', 'manual', $2, now(), decode($3, 'hex'), $4)
-       RETURNING id::int AS id`, [`launch pricing stays ${TEAM_MARKER}`, TEAM_DECISION_URI, SHA, run])).rows[0]!.id;
+       RETURNING id::int AS id`, [`launch pricing stays ${WORK_MARKER}`, WORK_DECISION_URI, SHA, run])).rows[0]!.id;
     return { run, noteId, decisionId };
   });
 }

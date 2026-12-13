@@ -91,7 +91,7 @@ test('worst-case token bound is UTF-8 bytes (>= any byte-level BPE count, >= the
 
 test('embeds pending chunks with title > heading path + chunk; stored text stays the chunk; personal never sent', async () => {
   const client = new FakeEmbeddingsClient();
-  const r = await asIngest(() => runEmbed({ db, client, host: 'testhost', now: () => NOW }));
+  const r = await asIngest(() => runEmbed({ db, client, host: 'mini', now: () => NOW }));
   assert.equal(r.status, 'ok', r.error ?? '');
   assert.equal(await pending(), 0);
   const sent = client.calls.flat();
@@ -118,15 +118,15 @@ test('embeds pending chunks with title > heading path + chunk; stored text stays
 test('usage is recorded from the API-reported tokens (UPSERT add), reservation settled', async () => {
   const client = new FakeEmbeddingsClient();
   client.reportTokens = (inputs) => inputs.length * 7;
-  const r = await asIngest(() => runEmbed({ db, client, host: 'testhost', now: () => NOW }));
+  const r = await asIngest(() => runEmbed({ db, client, host: 'mini', now: () => NOW }));
   assert.equal(r.status, 'ok');
   let u = await usageRows();
   assert.equal(u.length, 1);
-  assert.deepEqual([u[0]!.month, u[0]!.embed_model, u[0]!.host, u[0]!.tokens], [MONTH, EMBED_MODEL_LABEL, 'testhost', 28]);
+  assert.deepEqual([u[0]!.month, u[0]!.embed_model, u[0]!.host, u[0]!.tokens], [MONTH, EMBED_MODEL_LABEL, 'mini', 28]);
   assert.equal(Number(u[0]!.est_usd), 0.0001, 'est_usd rounds UP to 4 decimals (display); tokens are the truth');
   // second run, new chunk: adds
   await note('Work/d.md', 'Delta', 'work', [[null, 'one more chunk']]);
-  await asIngest(() => runEmbed({ db, client, host: 'testhost', now: () => NOW }));
+  await asIngest(() => runEmbed({ db, client, host: 'mini', now: () => NOW }));
   u = await usageRows();
   assert.equal(u[0]!.tokens, 35);
 });
@@ -134,31 +134,31 @@ test('usage is recorded from the API-reported tokens (UPSERT add), reservation s
 test('missing API usage keeps the worst-case reservation (never under-counts)', async () => {
   const client = new FakeEmbeddingsClient();
   client.reportTokens = () => null;
-  await asIngest(() => runEmbed({ db, client, host: 'testhost', now: () => NOW }));
+  await asIngest(() => runEmbed({ db, client, host: 'mini', now: () => NOW }));
   const worst = client.calls.flat().reduce((s, x) => s + worstCaseTokens(x), 0);
   assert.equal((await usageRows())[0]!.tokens, worst);
 });
 
 test('reuse: an existing vector for the same embedded text is copied, not re-embedded; unchanged chunks are not re-embedded', async () => {
   const client = new FakeEmbeddingsClient();
-  await asIngest(() => runEmbed({ db, client, host: 'testhost', now: () => NOW }));
+  await asIngest(() => runEmbed({ db, client, host: 'mini', now: () => NOW }));
   const callsAfterFirst = client.calls.flat().length;
   // nothing pending: a second run sends nothing and spends nothing
-  const again = await asIngest(() => runEmbed({ db, client, host: 'testhost', now: () => NOW }));
+  const again = await asIngest(() => runEmbed({ db, client, host: 'mini', now: () => NOW }));
   assert.equal(again.status, 'ok');
   assert.equal(again.counts.pending, 0);
   assert.equal(client.calls.flat().length, callsAfterFirst);
   const tokensBefore = (await usageRows())[0]!.tokens;
   // a re-ingest writes a new chunk row with the same text + title + heading (embedding NULL): reused, no API call
   await note('Work/e.md', 'Alpha', 'work', [['Intro > Steps', 'run the migration then the proof'], [null, 'brand new words']]);
-  const r = await asIngest(() => runEmbed({ db, client, host: 'testhost', now: () => NOW }));
+  const r = await asIngest(() => runEmbed({ db, client, host: 'mini', now: () => NOW }));
   assert.equal(r.counts.reused, 1);
   assert.equal(r.counts.apiInputs, 1);
   assert.deepEqual(client.calls.at(-1), [embedText('Alpha', null, 'brand new words')]);
   assert.ok((await usageRows())[0]!.tokens > tokensBefore);
   // a same text_sha256 but different title is NOT reused (vector would be for another embedded string)
   await note('Work/f.md', 'Gamma', 'work', [['Intro > Steps', 'run the migration then the proof']]);
-  const r2 = await asIngest(() => runEmbed({ db, client, host: 'testhost', now: () => NOW }));
+  const r2 = await asIngest(() => runEmbed({ db, client, host: 'mini', now: () => NOW }));
   assert.equal(r2.counts.reused, 0);
   assert.equal(r2.counts.apiInputs, 1);
 });
@@ -174,7 +174,7 @@ test('cap: a batch that would cross the cap is refused before the API call; noth
   await db.query(`INSERT INTO zeusi.embed_usage (month, embed_model, host, tokens, est_usd) VALUES ($1, $2, 'box', $3, 5)`,
     [MONTH, EMBED_MODEL_LABEL, 250_000_000 - 10]);
   const client = new FakeEmbeddingsClient();
-  const r = await asIngest(() => runEmbed({ db, client, host: 'testhost', now: () => NOW }));
+  const r = await asIngest(() => runEmbed({ db, client, host: 'mini', now: () => NOW }));
   assert.equal(r.status, 'capped');
   assert.match(r.error ?? '', /cap/);
   assert.equal(client.calls.length, 0, 'no API call');
@@ -185,7 +185,7 @@ test('cap: a batch that would cross the cap is refused before the API call; noth
 test('cap: a lowered config cap is honoured; at 99% the next batch is not sent', async () => {
   const client = new FakeEmbeddingsClient();
   const capUsd = 0.000001; // 50 tokens
-  const r = await asIngest(() => runEmbed({ db, client, host: 'testhost', now: () => NOW, capUsd, batch: { maxInputs: 1 } }));
+  const r = await asIngest(() => runEmbed({ db, client, host: 'mini', now: () => NOW, capUsd, batch: { maxInputs: 1 } }));
   assert.equal(r.status, 'capped');
   const mtd = await asIngest(() => monthToDate(db, MONTH));
   assert.ok(mtd.usd <= capUsd, 'month-to-date never exceeds the cap');
@@ -195,7 +195,7 @@ test('cap: a lowered config cap is honoured; at 99% the next batch is not sent',
 test('cap holds across a crash: the reservation is committed before the call and survives', async () => {
   const client = new FakeEmbeddingsClient();
   client.failOnCall = 1; // "crash" between reservation and settlement
-  const r = await asIngest(() => runEmbed({ db, client, host: 'testhost', now: () => NOW }));
+  const r = await asIngest(() => runEmbed({ db, client, host: 'mini', now: () => NOW }));
   assert.equal(r.status, 'failed');
   const u = await usageRows();
   assert.equal(u.length, 1);
@@ -215,7 +215,7 @@ test('cap holds across concurrent runs: reservations serialise on one advisory x
     if (!bResult) bResult = await reserveTokens(spy, { month: MONTH, model: EMBED_MODEL_LABEL, host: 'box', tokens: 300, capUsd });
     return orig(inputs);
   };
-  const r = await asIngest(() => runEmbed({ db: spy, client, host: 'testhost', now: () => NOW, capUsd, batch: { maxInputs: 10 } }));
+  const r = await asIngest(() => runEmbed({ db: spy, client, host: 'mini', now: () => NOW, capUsd, batch: { maxInputs: 10 } }));
   assert.equal(r.status, 'ok', 'A fits on its own');
   assert.equal(bResult!.ok, false, 'B sees A\'s committed reservation and is refused');
   assert.ok(statements.some((s) => /pg_advisory_xact_lock/.test(s)), 'reservation takes the cap lock');
@@ -226,7 +226,7 @@ test('cap holds across concurrent runs: reservations serialise on one advisory x
 test('an unknown model in this month\'s usage fails closed', async () => {
   await db.query(`INSERT INTO zeusi.embed_usage (month, embed_model, host, tokens) VALUES ($1, 'other/model@9', 'mini', 1)`, [MONTH]);
   const client = new FakeEmbeddingsClient();
-  const r = await asIngest(() => runEmbed({ db, client, host: 'testhost', now: () => NOW }));
+  const r = await asIngest(() => runEmbed({ db, client, host: 'mini', now: () => NOW }));
   assert.equal(r.status, 'capped');
   assert.match(r.error ?? '', /unknown embed_model/);
   assert.equal(client.calls.length, 0);
@@ -240,7 +240,7 @@ test('fail closed: wall_audit rows block the whole run before any text leaves', 
                   VALUES ($1, 9, 'mentions plankiva synthetic', sha256(convert_to('x', 'UTF8')), 3, 'vault:Work/a.md#c9')`, [nid]);
   await db.exec(`ALTER TABLE zeusi.chunks ENABLE TRIGGER zeusi_90_wall`);
   const client = new FakeEmbeddingsClient();
-  const r = await asIngest(() => runEmbed({ db, client, host: 'testhost', now: () => NOW }));
+  const r = await asIngest(() => runEmbed({ db, client, host: 'mini', now: () => NOW }));
   assert.equal(r.status, 'wall');
   assert.equal(client.calls.length, 0);
 });
@@ -255,7 +255,7 @@ async function partialDb(below: string): Promise<Db> {
   return p;
 }
 
-async function insertSyntheticPlankivaAsIngest(d: Db): Promise<void> {
+async function insertSyntheticPlaankivaAsIngest(d: Db): Promise<void> {
   // Through the trigger, as the ingest role: the pre-0011 wall does not catch the one-n spelling.
   await d.exec('SET ROLE zeusi_mini_ingest');
   try {
@@ -276,7 +276,7 @@ async function insertSyntheticPlankivaAsIngest(d: Db): Promise<void> {
 test('MAJOR-1 repro: on 0001-0009 (no 0010/0011) embed refuses before anything is read or sent (dry run and real)', async () => {
   const p9 = await partialDb('0010');
   try {
-    await insertSyntheticPlankivaAsIngest(p9);
+    await insertSyntheticPlaankivaAsIngest(p9);
     assert.equal((await p9.query<{ n: number }>(`SELECT count(*)::int AS n FROM zeusi.wall_audit()`)).rows[0]!.n, 0, 'the 0009 wall audit is blind to it');
     for (const dryRun of [true, false]) {
       const client = new FakeEmbeddingsClient();
@@ -284,7 +284,7 @@ test('MAJOR-1 repro: on 0001-0009 (no 0010/0011) embed refuses before anything i
       const spy: Db = { ...p9, query: (sql, params) => { statements.push(sql); return p9.query(sql, params); } };
       await p9.exec('SET ROLE zeusi_mini_ingest');
       try {
-        await assert.rejects(runEmbed({ db: spy, client, host: 'testhost', now: () => NOW, dryRun }), (err: Error) =>
+        await assert.rejects(runEmbed({ db: spy, client, host: 'mini', now: () => NOW, dryRun }), (err: Error) =>
           err instanceof EmbedRefused && /embed refused/.test(err.message) && /migration 0010/.test(err.message) && /migration 0011/.test(err.message));
       } finally {
         await p9.exec('RESET ROLE');
@@ -299,7 +299,7 @@ test('MAJOR-1 repro: on 0001-0009 (no 0010/0011) embed refuses before anything i
     const client = new FakeEmbeddingsClient();
     await p9.exec('SET ROLE zeusi_mini_ingest');
     try {
-      const r = await runEmbed({ db: p9, client, host: 'testhost', now: () => NOW });
+      const r = await runEmbed({ db: p9, client, host: 'mini', now: () => NOW });
       assert.equal(r.status, 'wall');
       assert.equal(r.counts.embedded, 0);
     } finally {
@@ -317,7 +317,7 @@ test('embed refuses on 0001-0010 (no 0011), naming 0011 only', async () => {
     const client = new FakeEmbeddingsClient();
     await p10.exec('SET ROLE zeusi_mini_ingest');
     try {
-      await assert.rejects(runEmbed({ db: p10, client, host: 'testhost', now: () => NOW, dryRun: true }), (err: Error) =>
+      await assert.rejects(runEmbed({ db: p10, client, host: 'mini', now: () => NOW, dryRun: true }), (err: Error) =>
         err instanceof EmbedRefused && /migration 0011/.test(err.message) && !/migration 0010 /.test(err.message));
     } finally {
       await p10.exec('RESET ROLE');
@@ -330,13 +330,13 @@ test('embed refuses on 0001-0010 (no 0011), naming 0011 only', async () => {
 
 test('refused for an owner-privileged session', async () => {
   const client = new FakeEmbeddingsClient();
-  await assert.rejects(runEmbed({ db, client, host: 'testhost', now: () => NOW }), EmbedRefused);
+  await assert.rejects(runEmbed({ db, client, host: 'mini', now: () => NOW }), EmbedRefused);
   assert.equal(client.calls.length, 0);
 });
 
 test('dry run: counts and cost only; no API call, no write', async () => {
   const client = new FakeEmbeddingsClient();
-  const r = await asIngest(() => runEmbed({ db, client, host: 'testhost', now: () => NOW, dryRun: true }));
+  const r = await asIngest(() => runEmbed({ db, client, host: 'mini', now: () => NOW, dryRun: true }));
   assert.equal(r.status, 'ok');
   assert.equal(r.counts.pending, 5);
   assert.equal(r.counts.apiInputs, 4, 'unique embedded strings that would be sent');
@@ -348,13 +348,13 @@ test('dry run: counts and cost only; no API call, no write', async () => {
 
 test('--limit caps the chunks considered', async () => {
   const client = new FakeEmbeddingsClient();
-  const r = await asIngest(() => runEmbed({ db, client, host: 'testhost', now: () => NOW, limit: 2 }));
+  const r = await asIngest(() => runEmbed({ db, client, host: 'mini', now: () => NOW, limit: 2 }));
   assert.equal(r.counts.pending, 2);
   assert.equal(await pending(), 3);
 });
 
 test('batching: many inputs are split by maxInputs', async () => {
   const client = new FakeEmbeddingsClient();
-  await asIngest(() => runEmbed({ db, client, host: 'testhost', now: () => NOW, batch: { maxInputs: 2 } }));
+  await asIngest(() => runEmbed({ db, client, host: 'mini', now: () => NOW, batch: { maxInputs: 2 } }));
   assert.deepEqual(client.calls.map((c) => c.length), [2, 2]);
 });

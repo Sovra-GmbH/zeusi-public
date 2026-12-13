@@ -7,7 +7,7 @@ import { readFileSync } from 'node:fs';
 import type { Db } from '../src/db.ts';
 import { TENANT_ID_RE } from '../src/tenant-ddl.ts';
 import { newTenantId, schemaTranslatingDb, TenantDirectory, TenantError, TenantRefused, TenantRouter, translateSql } from '../src/tenants.ts';
-import { asLogin, asOwner, OWNER_SQL, plantInWorkspace, plantTeam, TEAM_MARKER, tenantTestDb } from './helpers/tenant-fixture.ts';
+import { asLogin, asOwner, OWNER_SQL, plantInWorkspace, plantWork, WORK_MARKER, tenantTestDb } from './helpers/tenant-fixture.ts';
 
 let db: Db;
 let dir: TenantDirectory;
@@ -26,7 +26,7 @@ async function code(p: Promise<unknown>): Promise<string> {
 
 before(async () => {
   db = await tenantTestDb();
-  await plantTeam(db);
+  await plantWork(db);
   dir = new TenantDirectory({ connectAdmin: asLogin(db, 'zeusi_tenant_admin') });
   router = new TenantRouter({ connectRuntime: asLogin(db, 'zeusi_tenant_rt') });
   A = ((await dir.provision('github:201')) as { tenantId: string }).tenantId;
@@ -35,7 +35,7 @@ before(async () => {
 });
 after(async () => db.close());
 
-test('tenants: the owner SQL is idempotent; neither workspace login can touch schema zeusi or holds a team group', async () => {
+test('tenants: the owner SQL is idempotent; neither workspace login can touch schema zeusi or holds a Sovra group', async () => {
   await asOwner(db, async () => {
     await db.exec(readFileSync(OWNER_SQL, 'utf8'));
     const r = (await db.query<{ rolname: string; rolinherit: boolean; rolcreaterole: boolean; rolsuper: boolean; rolbypassrls: boolean; rolcreatedb: boolean }>(
@@ -75,7 +75,7 @@ test('tenants: ids are zt_ + 26 base32; provisioning creates a schema, a role an
 
 test('tenants: a subject already in the catalog is reused inside the provisioning transaction (the race path); bad subjects are refused', async () => {
   await assert.rejects(dir.provision('github:abc'), TenantRefused);
-  await assert.rejects(dir.lookup('open-user'), TenantRefused);
+  await assert.rejects(dir.lookup('johnny763'), TenantRefused);
   await assert.rejects(dir.provision('github:1; DROP SCHEMA zeusi'), TenantRefused);
   // Concurrent provisioning is serialised by pg_advisory_xact_lock (one PGlite connection cannot show
   // two sessions); the re-check under that lock is what a loser of the race takes:
@@ -102,7 +102,7 @@ test('tenants: the provisioner refuses a session that is not exactly zeusi_tenan
   await assert.rejects(wrong.provision('github:404'), (e: unknown) => e instanceof TenantError && /provisioner session refused/.test((e as Error).message));
   await asOwner(db, () => db.exec('GRANT USAGE ON SCHEMA zeusi TO zeusi_tenant_admin'));
   try {
-    await assert.rejects(dir.provision('github:405'), (e: unknown) => e instanceof TenantError && /the zeusi schema/.test((e as Error).message));
+    await assert.rejects(dir.provision('github:405'), (e: unknown) => e instanceof TenantError && /Sovra schema/.test((e as Error).message));
   } finally {
     await asOwner(db, () => db.exec('REVOKE USAGE ON SCHEMA zeusi FROM zeusi_tenant_admin'));
   }
@@ -115,7 +115,7 @@ test('tenants: a workspace session is exactly its role, read-only, and reads onl
   try {
     const who = (await s.query<{ cu: string; su: string; ro: string }>(`SELECT current_user::text cu, session_user::text su, current_setting('transaction_read_only') ro`)).rows[0]!;
     assert.deepEqual(who, { cu: `${A}_r`, su: 'zeusi_tenant_rt', ro: 'on' });
-    // `zeusi.` is rewritten to the workspace schema: A's own row, never the zeusi schema's.
+    // `zeusi.` is rewritten to the workspace schema: A's own row, never Sovra's.
     const notes = (await s.query<{ body: string }>(`SELECT body FROM zeusi.notes`)).rows.map((r) => r.body);
     assert.deepEqual(notes, ['own body wombatworkspacea']);
     assert.equal(await code(s.query(`INSERT INTO zeusi.ingest_runs (importer, host, mode) VALUES ('x', 'y', 'manual')`)), '25006', 'read-only transaction');
@@ -124,7 +124,7 @@ test('tenants: a workspace session is exactly its role, read-only, and reads onl
   }
 });
 
-test('tenants: as a workspace role, the team, the catalog and another workspace are denied by privilege, whatever the search_path', async () => {
+test('tenants: as a workspace role, Sovra, the catalog and another workspace are denied by privilege, whatever the search_path', async () => {
   const conn = asLogin(db, 'zeusi_tenant_rt');
   const raw = await conn();
   try {
@@ -142,11 +142,11 @@ test('tenants: as a workspace role, the team, the catalog and another workspace 
       const c = await code(raw.query('SELECT * FROM notes'));
       assert.ok(c === '42P01' || c === '42501', `${sp}: ${c}`);
     }
-    // Switching to a team role or the owner is not possible from this login.
+    // Switching to a Sovra role or the owner is not possible from this login.
     for (const r of ['zeusi_read', 'zeusi_box_ro', 'zeusi_tenant_admin', 'postgres']) assert.equal(await code(raw.exec(`SET ROLE ${r}`)), '42501', r);
-    // No leak by text either: nothing a workspace role can select holds the team marker.
+    // No leak by text either: nothing a workspace role can select holds the Sovra marker.
     await raw.exec(`SET search_path = "${B}", public`);
-    const hits = (await raw.query<{ n: number }>(`SELECT count(*)::int n FROM "${B}".chunks WHERE text LIKE '%' || $1 || '%'`, [TEAM_MARKER])).rows[0]!.n;
+    const hits = (await raw.query<{ n: number }>(`SELECT count(*)::int n FROM "${B}".chunks WHERE text LIKE '%' || $1 || '%'`, [WORK_MARKER])).rows[0]!.n;
     assert.equal(hits, 0);
   } finally {
     await raw.close();

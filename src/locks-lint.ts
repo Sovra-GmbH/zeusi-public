@@ -2,7 +2,7 @@
 //
 // OFFLINE and READ-ONLY: no database, no network. Walks the standing folders (or, with --all,
 // every folder under Work/), never a dot entry, never a symlink, never a path that names the
-// walled person (plankiva / plankiva, any case) or that a seed wall rule refuses; files are opened
+// walled person (plankiva / plaankiva, any case) or that a seed wall rule refuses; files are opened
 // O_RDONLY | O_NOFOLLOW, hard links and files over 8 MiB are skipped. For every note it parses the
 // frontmatter with the OLD (frozen) and the NEW parser and reports:
 //   * counts (files, lock notes, lock items old / new, changed items);

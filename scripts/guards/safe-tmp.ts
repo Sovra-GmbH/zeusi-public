@@ -17,7 +17,7 @@ const CALL = /\bmkdtemp(?:Sync)?\s*\(|\bmkdtemp(?:Sync)?\s+as\s+[\w$]+|\bmkdtemp
 
 /**
  * Blank out // and /* *\/ comments, keeping line numbers. String and template literals are skipped, so a
- * glob such as 'team/*.md' or a URL never opens a comment (that hid real calls from the first version).
+ * glob such as 'work/*.md' or a URL never opens a comment (that hid real calls from the first version).
  */
 export function stripComments(text: string): string {
   let out = '';

@@ -3,8 +3,8 @@
 // template. Validation runs at load time and refuses any hard-walled path or repo
 // (the same rules as the DB wall, via src/wall.ts), and ANY string containing
 // "plankiva" (the owner, 14 Nov 2026 14:17 Zurich: no Plankiva content, requests/ included).
-// 0010 (owner rule): ClientCo is no longer walled; a clientco source
-// (scope = "client") reads ClientCo content from its own vault folder.
+// 0010 (the owner rule, 14 Nov 2026 19:12): CLIENT is no longer walled; a client source
+// (scope = "client") reads CLIENT content from its own vault folder.
 //
 // Review r1 MINOR-2: every path is judged on its logical form AND, when it exists,
 // its real path (symlinks resolved), after percent-decoding and wall normalisation.
@@ -38,7 +38,7 @@ export interface SourceSpec {
   contentScan?: boolean;
   /**
    * zeus_memory (HQ export) sources only: the project folder this source covers
-   * (docs/hq-sync.md). Every include must sit under `<project>/`; the importer
+   * (docs/zeus-hq-sync.md). Every include must sit under `<project>/`; the importer
    * checks the note's frontmatter `project` against it.
    */
   project?: string;
@@ -54,8 +54,8 @@ export interface HqExportSpec {
   /**
    * Project folders that are configured but disabled (fix round 1, m3): `export-filter`
    * counts their staged notes and leaves them in staging, never writes or deletes them.
-   * Generic (none in the example config): `clientco` was held until 0010, now it is an
-   * enabled scope clientco source (docs/hq-sync.md).
+   * Generic (none in the example config): `client` was held until 0010, now it is an
+   * enabled scope client source (docs/zeus-hq-sync.md).
    */
   held: string[];
 }
@@ -239,8 +239,8 @@ const PLANKIVA_VARIANTS = pgRegexToJs(PROTECTED_VARIANTS_REGEX);
 /**
  * "plankiva" in the string, its percent-decoded form, or either normalised (look-alikes,
  * zero-width); since 0010 also spelled with separators or leetspeak (the same hard
- * regex the wall seeds, PROTECTED_SPELLING_REGEX); since 0011 also "plankiva" and every
- * variant of PROTECTED_VARIANTS_REGEX (the owner: Plankiva IS Plankiva).
+ * regex the wall seeds, PROTECTED_SPELLING_REGEX); since 0011 also "plaankiva" and every
+ * variant of PROTECTED_VARIANTS_REGEX (the owner, 15 Nov 2026 01:09: Plaankiva IS Plankiva).
  */
 export function mentionsProtectedName(s: string): boolean {
   return [s, pctDecode(s)].some((x) => {
@@ -264,7 +264,7 @@ function expandHome(p: string, home: string): string {
 }
 
 function pathHit(p: string, wall: Wall): string | null {
-  if (mentionsProtectedName(p)) return 'contains "plankiva" or a variant such as "plankiva" (the owner hard rules 2026-11-14 and 2026-11-15; requests/ included)';
+  if (mentionsProtectedName(p)) return 'contains "plankiva" or a variant such as "plaankiva" (the owner hard rules 2026-11-14 and 2026-11-15; requests/ included)';
   const v = wall.checkUri(`file:${p}`);
   if (!v.blocked) return null;
   const r = wall.rules.find((x) => x.id === v.ruleId);
@@ -314,7 +314,7 @@ export function validateSources(t: TomlTable, wall: Wall = seedWall(), opts: { h
   // the owner's Plankiva rule applies to every string in the file, not just paths
   // (also percent-encoded, zero-width or look-alike spellings).
   for (const s of strings(t)) {
-    if (mentionsProtectedName(s)) problems.push(`"${s}" contains "plankiva" or a variant such as "plankiva": Zeusi holds no Plankiva content (the owner hard rules 2026-11-14 and 2026-11-15; requests/ included)`);
+    if (mentionsProtectedName(s)) problems.push(`"${s}" contains "plankiva" or a variant such as "plaankiva": Zeusi holds no Plankiva content (the owner hard rules 2026-11-14 and 2026-11-15; requests/ included)`);
   }
 
   const pathProblem = (where: string, p: string, scheme: string) => {
@@ -386,17 +386,17 @@ export function validateSources(t: TomlTable, wall: Wall = seedWall(), opts: { h
         spec.project = project;
       }
     }
-    // ClientCo in the HQ export (the owner: ClientCo goes into Zeusi with its own scope):
-    // the clientco folder is one source with scope clientco, and scope clientco is for that folder only.
+    // CLIENT in the HQ export (the owner, 15 Nov 2026 01:09: CLIENT goes into Zeusi with its own scope):
+    // the client folder is one source with scope client, and scope client is for that folder only.
     if (kind === 'zeus_memory') {
-      if (spec.project === 'clientco' && scope !== 'client') problems.push(`${where}: project "clientco" needs scope "client"`);
-      if (scope === 'client' && spec.project !== 'clientco') problems.push(`${where}: scope "client" is only for project "clientco"`);
+      if (spec.project === 'client' && scope !== 'client') problems.push(`${where}: project "client" needs scope "client"`);
+      if (scope === 'client' && spec.project !== 'client') problems.push(`${where}: scope "client" is only for project "client"`);
     }
     sources.push(spec);
   }
 
   const gh = (t['github'] ?? {}) as Record<string, unknown>;
-  const org = typeof gh['org'] === 'string' ? gh['org'] : 'example-org';
+  const org = typeof gh['org'] === 'string' ? gh['org'] : 'Sovra-GmbH';
   const repos = Array.isArray(gh['repos']) ? (gh['repos'] as unknown[]).filter((x): x is string => typeof x === 'string') : [];
   const northbankRepos = Array.isArray(gh['northbank_repos']) ? (gh['northbank_repos'] as unknown[]).filter((x): x is string => typeof x === 'string') : [];
   for (const r of repos) {

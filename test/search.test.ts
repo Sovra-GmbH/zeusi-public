@@ -15,8 +15,10 @@ import { importVault } from '../src/importers/vault.ts';
 import { FakeEmbeddingsClient, EmbedError } from '../src/embeddings.ts';
 import { runEmbed } from '../src/embed.ts';
 import {
-  search, rrfFuse, SearchRefused, SEARCH_SCOPES, QueryLedger, QUERY_CAPS, formatSearch, LEXICAL_ONLY_NOTICE, type SearchHit,
+  search, rrfFuse, SearchRefused, SEARCH_SCOPES, QueryLedger, QUERY_CAPS, formatSearch, LEXICAL_ONLY_NOTICE, PERSONAL_LEXICAL_NOTICE,
+  type SearchHit,
 } from '../src/search.ts';
+import { overclaims, serverCopy } from './helpers/overclaim.ts';
 import { safeMkdtemp } from './helpers/safe-tmp.ts';
 
 const FIXTURE = fileURLToPath(new URL('./fixtures/vault/', import.meta.url));
@@ -74,7 +76,7 @@ content_scan = true
   const r = await as('zeusi_mini_ingest', () => importVault({ db, config, mode: 'full', home, logPaths: false }));
   assert.equal(r.status, 'ok');
   assert.ok(r.counts.quarantined > 0, 'fixture has walled items');
-  const e = await as('zeusi_mini_ingest', () => runEmbed({ db, client: client(), host: 'testhost' }));
+  const e = await as('zeusi_mini_ingest', () => runEmbed({ db, client: client(), host: 'mini' }));
   assert.equal(e.status, 'ok', e.error ?? '');
   // a personal note + chunk (owner): embedded with exactly the vector of the query "vehicle", to prove RLS hides it
   const run = (await db.query<{ id: number }>(`SELECT max(id)::int AS id FROM zeusi.ingest_runs`)).rows[0]!.id;
@@ -126,7 +128,7 @@ test('wall-quarantined items never appear (vector, lexical, hybrid)', async () =
       const r = await as('zeusi_box_ro', () => search({ db, query, limit: 50, client: 'lexicalOnly' in opts ? null : client(), ledger: ledger(), ...opts }));
       for (const h of r.hits) {
         assert.ok(!walledNote(h.sourceUri), `quarantined ${h.sourceUri} must not appear`);
-        // ClientCo/ is admitted (scope clientco) since 0010 (#3); Plankiva stays walled.
+        // CLIENT/ is admitted (scope client) since 0010 (#3); Plankiva stays walled.
         assert.ok(!/plankiva|USD 1200/i.test(`${h.sourceUri} ${h.text}`));
       }
     }
@@ -170,6 +172,54 @@ test('no key: lexical-only fallback with a clear notice', async () => {
   assert.ok(formatSearch(r).includes(LEXICAL_ONLY_NOTICE));
 });
 
+test('search notice: a no-client search says what happened: Sovra names the missing key, a personal workspace that it is searched by keyword (never a key, never a cause, also for a query over the embedding cap); with a key, no notice. Mutants: the personal sentence where the key is missing, the no-key one for a personal workspace, or the length check before the no-client check -> red', async () => {
+  const work = await as('zeusi_box_ro', () => search({ db, query: 'tyres winter', client: null, ledger: ledger(), workspace: 'work' }));
+  assert.equal(work.mode, 'lexical');
+  assert.equal(work.notice, LEXICAL_ONLY_NOTICE);
+  const personal = await as('zeusi_box_ro', () => search({ db, query: 'tyres winter', client: null, ledger: ledger(), workspace: 'personal' }));
+  assert.equal(personal.mode, 'lexical');
+  assert.equal(personal.notice, PERSONAL_LEXICAL_NOTICE);
+  // The notice is the only difference: the same session reads the same rows.
+  assert.deepEqual({ ...personal, notice: undefined }, { ...work, notice: undefined });
+  // With a key: no notice for either.
+  for (const workspace of ['work', 'personal'] as const) {
+    const r = await as('zeusi_box_ro', () => search({ db, query: 'tyres winter', client: client(), ledger: ledger(), workspace }));
+    assert.equal(r.mode, 'vector', workspace);
+    assert.equal(r.notice, undefined, `${workspace}: a search that embedded its query carries no notice`);
+  }
+  // A personal query over the embedding cap: with no client nothing is embedded, so the long-query notice (which implies
+  // that shorter queries are embedded) never applies; the keyword sentence does (review r2 N2, probe T4).
+  const long = Array.from({ length: 400 }, () => 'tyres').join(' ');
+  assert.ok([...long].length > QUERY_CAPS.maxQueryChars);
+  const longPersonal = await as('zeusi_box_ro', () => search({ db, query: long, client: null, ledger: ledger(), workspace: 'personal' }));
+  assert.equal(longPersonal.notice, PERSONAL_LEXICAL_NOTICE, 'a long personal query: the keyword sentence, not the long-query notice');
+});
+
+// What a lexical notice may not name: how a workspace is stored, or who can or cannot read it (AGENTS.md overclaim).
+// overclaims() lets "sealed" and "cannot open it" through (review r1 of #79), so this list is wider, and the served
+// sentence is also pinned word for word.
+const PROTECTION_WORDS = /seal|protect|lock|crypt|cipher|private|privacy|secur|safe|secret|confidential|cannot|can['’]t|unable|only you|end-to-end|zero.knowledge|blind/i;
+// What the personal sentence may not say on top (review r2 of #79): a key, OpenAI or an API, or any cause.
+const PERSONAL_NOT = /\bkeys?\b|openai|\bapi\b|\bso\b|because|\bsince\b|\bdue\b|\bas\b/i;
+
+test('served copy: both lexical notices are served copy (serverCopy, so test/site.test.ts checks them), pass the over-claim ban and name no protection; the personal one (the plain route\'s) is pinned word for word and names no key and no cause. Mutants: a changed word, a protection sentence before the tip, or a reason -> red', () => {
+  const copy = serverCopy().map(([, x]) => x);
+  for (const s of [LEXICAL_ONLY_NOTICE, PERSONAL_LEXICAL_NOTICE]) {
+    assert.ok(copy.includes(s), 'covered by test/site.test.ts through serverCopy()');
+    assert.deepEqual(overclaims(s), [], s);
+    assert.doesNotMatch(s, PROTECTION_WORDS, 'a lexical notice names no protection');
+    assert.match(s, /^notice: /);
+  }
+  assert.notEqual(PERSONAL_LEXICAL_NOTICE, LEXICAL_ONLY_NOTICE);
+  // What a personal workspace on the plain route is told, word for word: what its search is, nothing about why.
+  assert.equal(
+    PERSONAL_LEXICAL_NOTICE,
+    'notice: this workspace is searched by keyword. Search for specific terms for best results.',
+    'the plain route\'s sentence, word for word',
+  );
+  assert.doesNotMatch(PERSONAL_LEXICAL_NOTICE, PERSONAL_NOT, 'no key, no OpenAI, no cause');
+});
+
 test('hybrid: RRF fuses vector and full-text ranks; both the synonym hit and the keyword hit are found', async () => {
   const r = await as('zeusi_box_ro', () => search({ db, query: 'automobile', limit: 5, client: client(), ledger: ledger(), hybrid: true }));
   assert.equal(r.mode, 'hybrid');
@@ -199,11 +249,11 @@ test('--scope filters; personal or unknown scope is refused', async () => {
   await assert.rejects(as('zeusi_box_ro', () => search({ db, query: 'x', client: null, ledger: ledger(), scope: 'nope' })), SearchRefused);
 });
 
-test('--scope clientco returns only clientco-scope rows through zeusi_box_ro; no scope filter widens what RLS allows', async () => {
+test('--scope client returns only client-scope rows through zeusi_box_ro; no scope filter widens what RLS allows', async () => {
   assert.ok((SEARCH_SCOPES as readonly string[]).includes('client'));
   const v = await as('zeusi_box_ro', () => search({ db, query: 'synthetic', limit: 50, client: null, ledger: ledger(), scope: 'client' }));
-  assert.ok(v.hits.length > 0, 'the fixture has admitted ClientCo notes');
-  assert.ok(v.hits.every((h) => h.scope === 'client' && h.sourceUri.startsWith('vault:ClientCo/')));
+  assert.ok(v.hits.length > 0, 'the fixture has admitted CLIENT notes');
+  assert.ok(v.hits.every((h) => h.scope === 'client' && h.sourceUri.startsWith('vault:CLIENT/')));
   const visible = new Set((await as('zeusi_box_ro', () => db.query<{ id: number }>(`SELECT id::int AS id FROM zeusi.chunks`))).rows.map((r) => r.id));
   const ownerOnly = (await db.query<{ id: number }>(`SELECT id::int AS id FROM zeusi.chunks WHERE scope = 'personal'`)).rows.map((r) => r.id);
   assert.ok(ownerOnly.length > 0 && ownerOnly.every((id) => !visible.has(id)), 'RLS hides personal from the reader');

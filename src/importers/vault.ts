@@ -52,10 +52,10 @@ export const MAX_FILE_BYTES = 8 * 1024 * 1024;
 /** Folders whose notes are Northbank product notes (scope product, OD5). Matched case-insensitively (APFS). */
 export const PRODUCT_PATH_PREFIXES = ['Work/product/', 'Work/products/product/'];
 /**
- * 0010 (owner rule): ClientCo content lives in its own vault folder
- * and is stored with scope clientco. Matched case-insensitively (APFS). Checked before Northbank.
+ * 0010 (the owner rule, 14 Nov 2026 19:12): CLIENT content lives in its own vault folder
+ * and is stored with scope client. Matched case-insensitively (APFS). Checked before Northbank.
  */
-export const ClientCo_PREFIXES = ['ClientCo/'];
+export const CLIENT_PREFIXES = ['CLIENT/'];
 export type VaultScope = 'work' | 'product' | 'client';
 /** Deletion guard: refuse to mark more than max(MIN, FRACTION x active) notes deleted in one run. */
 export const DELETE_GUARD = { min: 20, fraction: 0.25 };
@@ -224,6 +224,28 @@ export function wikilinks(...texts: string[]): string[] {
   return out;
 }
 
+/** The wiki-link targets of one note (its frontmatter values, then its body): the ONE rule the importers store as frontmatter.links. */
+export function noteLinks(fm: Frontmatter | null, body: string): string[] {
+  return wikilinks(...Object.values(fm ?? {}).flat(), body);
+}
+
+/**
+ * The wiki-link targets of a STORED note (read side: the web dashboard, src/dashboard-data.ts). The list the importer
+ * wrote with noteLinks (frontmatter.links) when it is a list of strings; otherwise noteLinks over the stored
+ * frontmatter's string values and the stored body.
+ */
+export function storedNoteLinks(frontmatter: unknown, body: string): string[] {
+  const fm = frontmatter && typeof frontmatter === 'object' && !Array.isArray(frontmatter) ? frontmatter as Record<string, unknown> : {};
+  const stored = fm['links'];
+  if (Array.isArray(stored) && stored.every((x) => typeof x === 'string')) return [...(stored as string[])];
+  const strings: Frontmatter = {};
+  for (const [k, v] of Object.entries(fm)) {
+    if (typeof v === 'string') strings[k] = v;
+    else if (Array.isArray(v) && v.every((x) => typeof x === 'string')) strings[k] = v as string[];
+  }
+  return noteLinks(strings, body);
+}
+
 /** frontmatter date -> { noteDate, ts } or null when absent / not a real date. */
 export function parseNoteDate(v: unknown): { noteDate: string; ts: Date } | null {
   if (typeof v !== 'string') return null;
@@ -325,7 +347,7 @@ export interface VaultImportOptions {
   dryRunObserver?: (o: { chunks: Array<{ estTokens: number; worstTokens: number }> }) => void;
   /**
    * Which source family to import (default: the vault). HQ_PROFILE imports the
-   * Zeus HQ export folder (docs/hq-sync.md) through the SAME gates.
+   * Zeus HQ export folder (docs/zeus-hq-sync.md) through the SAME gates.
    */
   profile?: ImportProfile;
   /**
@@ -675,7 +697,7 @@ export async function importVault(opts: VaultImportOptions): Promise<VaultImport
         counts.errors++;
         if (logPaths) log(`skipped (${why}): ${c.rel}`);
       };
-      // Profile scope check before the file is opened (HQ: clientco/ only via its scope clientco source).
+      // Profile scope check before the file is opened (HQ: client/ only via its scope client source).
       const scopeProblem = profile.scopeProblem?.(c.rel, c.scope, matchSpecs(c.rel).map((m) => m.spec.scope)) ?? null;
       if (scopeProblem) {
         fileErr(scopeProblem);
@@ -766,7 +788,7 @@ export async function importVault(opts: VaultImportOptions): Promise<VaultImport
         continue;
       }
       const fmRows = (f: typeof fm, b: string) => {
-        const links = wikilinks(...Object.values(f ?? {}).flat(), b);
+        const links = noteLinks(f, b);
         return {
           frontmatter: { ...(f ?? {}), links } as Record<string, unknown>,
           title: typeof f?.['title'] === 'string' && f['title'].trim() !== '' ? f['title'].trim() : basename(c.rel, '.md'),
@@ -1124,10 +1146,10 @@ function projectFor(ms: Matcher[]): string | null {
   return ms.find((m) => m.spec.project !== undefined)?.spec.project ?? null;
 }
 
-/** Path-to-scope mapping: the ClientCo folder (or a clientco source) → clientco; Northbank folders (or a northbank source) → product; else team. */
+/** Path-to-scope mapping: the CLIENT folder (or a client source) → client; Northbank folders (or a northbank source) → product; else work. */
 export function scopeFor(rel: string, ms: Array<{ spec: Pick<SourceSpec, 'scope'> }>): VaultScope {
   const lower = rel.toLowerCase();
-  if (ClientCo_PREFIXES.some((p) => lower.startsWith(p.toLowerCase())) || ms.some((m) => m.spec.scope === 'client')) return 'client';
+  if (CLIENT_PREFIXES.some((p) => lower.startsWith(p.toLowerCase())) || ms.some((m) => m.spec.scope === 'client')) return 'client';
   if (PRODUCT_PATH_PREFIXES.some((p) => lower.startsWith(p.toLowerCase())) || ms.some((m) => m.spec.scope === 'product')) return 'product';
   return 'work';
 }
@@ -1143,7 +1165,7 @@ export class IngestNotReady extends Error {
  * Refuse unless (a) the session is NOT owner-privileged (superuser, or can write
  * wall_allow), and (b) the wall is ready (wall.ts wallReadiness, shared with `embed`):
  * wall migrations 0006-0011 applied and every current seed rule present as seeded
- * (SEED_RULES: includes the 0010 and 0011 Plankiva regexes).
+ * (SEED_RULES: includes the 0010 and 0011 Plankiva / Plaankiva regexes).
  */
 export async function assertIngestReady(db: Db): Promise<void> {
   const r = await wallReadiness(db);

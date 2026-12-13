@@ -5,8 +5,8 @@
 //     (so it never runs as zeusi_box_rw, zeusi_ingest, zeusi_backup or the owner);
 //   * every query runs inside BEGIN READ ONLY ... ROLLBACK (the role default
 //     default_transaction_read_only=on from 0004 is a second layer);
-//   * RLS (read_allowed_scopes: 0005, clientco added in 0010) limits zeusi_read to scopes
-//     team, product and clientco (never personal); --scope only narrows it; quarantined
+//   * RLS (read_allowed_scopes: 0005, client added in 0010) limits zeusi_read to scopes
+//     work, product and client (never personal); --scope only narrows it; quarantined
 //     content is never stored (R10), and the reader roles cannot read the quarantine.
 //
 // Modes:
@@ -16,6 +16,8 @@
 //            fused with reciprocal rank fusion, k = 60 (KTD6).
 //   lexical  full text only: no ZEUSI_OPENAI_API_KEY (cloud agents until MCP, KTD16),
 //            a query-spend cap reached, or a failed query embedding. Always with a notice.
+//            A personal workspace on the plain read route is always lexical, with its own notice
+//            (PERSONAL_LEXICAL_NOTICE). The sealed route does not run search(): src/sealed-read.ts.
 //
 // Query-embedding spend cannot go to zeusi.embed_usage (the role is read-only). It is
 // tracked best-effort in a LOCAL ledger file on the machine that runs the search
@@ -62,8 +64,20 @@ export const QUERY_CAPS = {
   maxQueryChars: 2_000,
 };
 
+/** No query-embedding client for a Sovra search (the CLI, stdio / --http, the hosted Sovra read): the key is missing here. */
 export const LEXICAL_ONLY_NOTICE =
   'notice: no ZEUSI_OPENAI_API_KEY here, so this is a lexical-only (full-text) search; semantic search needs the key (KTD16).';
+
+// A personal workspace never has a query-embedding client here (src/mcp-hosted.ts: `embeddings: () => null`), whatever
+// key the server holds. On the plain read route (enc_state off / enrolled) every search is search(), so it is word-only
+// (docs/plans/2026-12-04-local-semantic-personal.md, Scope Boundaries). The sealed route never runs search(): it is
+// src/sealed-read.ts, with its own notices (src/local-embed-copy.ts). So this notice says what this workspace's search
+// is and nothing else: never a missing key, and never why. The why would be a statement about how the workspace is
+// stored, which served copy may not make (AGENTS.md overclaim; test/helpers/overclaim.ts serverCopy).
+// test/search.test.ts "served copy" pins it word for word.
+/** A personal workspace's notice when search() runs without a client: the plain route (src/mcp-server.ts passes `workspace`). */
+export const PERSONAL_LEXICAL_NOTICE =
+  'notice: this workspace is searched by keyword. Search for specific terms for best results.';
 
 export class SearchRefused extends Error {
   override name = 'SearchRefused';
@@ -311,10 +325,18 @@ export interface SearchOptions {
   limit?: number;
   scope?: string;
   hybrid?: boolean;
-  /** null: no key on this machine -> lexical only. */
+  /** null: no key on this machine (Sovra), or a personal workspace (never a client: src/mcp-hosted.ts) -> lexical only. */
   client: EmbeddingsClient | null;
   ledger: QueryLedger;
   now?: () => Date;
+  /**
+   * The workspace being searched, for the no-client notice only (src/mcp-server.ts passes its own `workspace`): 'personal'
+   * gets PERSONAL_LEXICAL_NOTICE, never the no-key one. What is read is decided by `db` alone. Default 'work', for the
+   * CLI (Sovra only). A read-source search must pass it (src/read-route.ts ReadSource.search requires it): the MCP server
+   * passes its connection's, and the dashboard the workspace it reads, though it never serves the notice
+   * (test/dashboard-data.test.ts pins its answer's keys and the workspace it passes).
+   */
+  workspace?: 'work' | 'personal' | undefined;
 }
 
 /** The argument rule of every search (search() and the C7 sealed search): trimmed query, limit and scope. */
@@ -338,7 +360,7 @@ export async function search(opts: SearchOptions): Promise<SearchResult> {
   // Query vector first (no DB transaction is open during the network call).
   let vec: string | null = null;
   let notice: string | undefined;
-  if (opts.client === null) notice = LEXICAL_ONLY_NOTICE;
+  if (opts.client === null) notice = opts.workspace === 'personal' ? PERSONAL_LEXICAL_NOTICE : LEXICAL_ONLY_NOTICE;
   else if ([...query].length > QUERY_CAPS.maxQueryChars) notice = `notice: query longer than ${QUERY_CAPS.maxQueryChars} characters is not embedded; lexical-only search.`;
   else {
     const month = (opts.now?.() ?? new Date()).toISOString().slice(0, 7);

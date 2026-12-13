@@ -10,7 +10,9 @@
 //                                                       original `locks:` and `related:` frontmatter
 //                                                       is carried through (Fix PR A rules read it);
 //                                                       a strictly valid `standing_locks:` too, only for
-//                                                       the personal-workspace import (carriedStandingLocks)
+//                                                       the personal-workspace import (carriedStandingLocks);
+//                                                       with keepPaths (the workspace upload only) the
+//                                                       note's relative path rides along (StagedNote.path)
 //   git             local git repository             -> kind decision, one note per day of
 //                                                       decision-like / PR-merge commits (notes only)
 //   decision-log    markdown or JSONL decision log   -> kind decision, one note per day; JSONL uses the
@@ -40,11 +42,11 @@ import { z } from 'zod';
 import { DECISION_KINDS, WHO_HANDLE_RE } from '../decisions.ts';
 import { requestsSignal } from '../hq-export.ts';
 import { lockItemsOf, parseStandingMarker, STANDING_MARKER_KEY } from '../lock-lifecycle.ts';
-import { serveSecretSignal } from '../mcp-wall.ts';
+import { serveSecretSignal, withheld } from '../mcp-wall.ts';
 import { mentionsProtectedName, sourcePathGate } from '../sources.ts';
-import { compileWall, seedWall, type Wall } from '../wall.ts';
-import { HQ_FILE_RE, HQ_PROJECT_RE } from './profile.ts';
-import { MAX_FILE_BYTES, parseNoteDate, splitNote, ClientCo_PREFIXES, type Frontmatter } from './vault.ts';
+import { compileWall, pctDecode, seedWall, uriPath, wallNorm, type Wall } from '../wall.ts';
+import { HQ_FILE_RE, HQ_KINDS, HQ_PROJECT_RE, type HqKind } from './profile.ts';
+import { MAX_FILE_BYTES, parseNoteDate, splitNote, CLIENT_PREFIXES, type Frontmatter } from './vault.ts';
 
 export const INPUT_KINDS = ['claude-export', 'chatgpt-export', 'markdown', 'git', 'decision-log'] as const;
 export type InputKind = (typeof INPUT_KINDS)[number];
@@ -56,7 +58,9 @@ export interface ImportInput {
    * Markdown only: logical names of top-level files (physical name -> name). The hosted preview
    * (src/workspace-write.ts) writes its inbox under neutral names (`001.md`) and keeps the former
    * name here, in memory, so the title fallback, the path wall and the component checks see exactly
-   * the name they saw before (docs/plans/2026-11-18-c2-log-disk-hygiene.md KTD5).
+   * the name they saw before (docs/plans/2026-11-18-c2-log-disk-hygiene.md KTD5). A logical name may
+   * be a relative path (`CLIENT/notes/x.md`, the workspace upload): every check then sees that path, as
+   * for a real file at that place (docs/plans/2026-12-01-bulk-import-preview.md KTD4).
    */
   names?: ReadonlyMap<string, string> | undefined;
 }
@@ -119,19 +123,21 @@ export function emptyInputCounts(kind: InputKind): InputCounts {
 export type StagedOrigin = InputKind;
 
 export interface StagedNote {
-  /** `<project>/<file>` relative to the staging dir. */
+  /** `<project>/<file>` relative to the staging dir (after prepareImport's keepPaths relayout: `<project>/<path>`). */
   rel: string;
   origin: StagedOrigin;
+  /** keepPaths only: the note's relative path below its input root (where prepareImport puts it in `tree/`). */
+  path?: string;
 }
 
-/** HQ kinds a staged note uses. */
-type StageKind = 'chat' | 'memory' | 'decision';
+/** HQ kinds a staged note uses. `journal` is honored only when an adapter asks for it (the nightly sync). */
+type StageKind = HqKind;
 
 export interface Stager {
   readonly dir: string;
   readonly project: string;
   readonly notes: StagedNote[];
-  stage(c: InputCounts, n: { kind: StageKind; date: string; title: string; source: string; body: string; extra?: Frontmatter }): void;
+  stage(c: InputCounts, n: { kind: StageKind; date: string; title: string; source: string; body: string; extra?: Frontmatter; path?: string }): void;
 }
 
 // ---------------------------------------------------------------------------
@@ -200,8 +206,9 @@ export function createStager(dir: string, project: string, maxNotes: number = IM
         return;
       }
       // Carried frontmatter (locks, related) is part of the identity: two notes with the same body but
-      // different locks never dedupe into one (the second note's locks would be lost).
-      const hash = createHash('sha256').update(JSON.stringify([n.kind, n.date, body, n.extra ?? {}]), 'utf8').digest('hex').slice(0, 8);
+      // different locks never dedupe into one (the second note's locks would be lost). So is a kept path
+      // (keepPaths): the same text at two paths stays two notes. Without a path the identity is unchanged.
+      const hash = createHash('sha256').update(JSON.stringify([n.kind, n.date, body, n.extra ?? {}, ...(n.path !== undefined ? [n.path] : [])]), 'utf8').digest('hex').slice(0, 8);
       const file = `${n.date}-${n.kind}-${hash}.md`;
       if (!HQ_FILE_RE.test(file)) throw new ImportInputError('import: internal staging name error');
       if (names.has(file)) {
@@ -226,7 +233,7 @@ export function createStager(dir: string, project: string, maxNotes: number = IM
       }
       writeFileSync(join(pdir, file), text, { mode: 0o600, flag: 'wx' });
       names.add(file);
-      notes.push({ rel: `${project}/${file}`, origin: c.kind });
+      notes.push({ rel: `${project}/${file}`, origin: c.kind, ...(n.path !== undefined ? { path: n.path } : {}) });
       c.notes_staged++;
     },
   };
@@ -256,7 +263,7 @@ export function checkInputRoot(path: string, want: 'file' | 'dir', workDir: stri
   for (const p of [abs, real]) {
     const why = componentRefused(p, scope);
     if (why === 'path_gated') throw new ImportInputError('import: an input lies in a walled folder (a hard wall folder name is part of its path)');
-    if (why === 'scope_mismatch') throw new ImportInputError('import: an input lies in a ClientCo folder; import it with --scope clientco');
+    if (why === 'scope_mismatch') throw new ImportInputError('import: an input lies in a CLIENT folder; import it with --scope client');
   }
   const work = resolve(workDir);
   let workReal = work;
@@ -443,15 +450,111 @@ export function importChatgptExport(real: string, st: Stager, c: InputCounts): v
  * folder names: every rule that keys on them must fire here. Same checks the vault importer's
  * gate 1 applies: the path gate on the absolute path, every hard uri rule on the relative path
  * (file and directory forms, e.g. plankiva/**, personal/**, raw/**), the Plankiva check, the
- * requests/ family, and the soft rules on the path text (no allows).
+ * requests/ family, and the soft rules on the path text (no allows). Also the serve guard's input
+ * check on the relative path (withheld: the wall, the shared secret detector, database hosts).
  */
 export function belowRootRefused(rel: string, abs: string, wall: Wall = seedWall()): boolean {
   if (!sourcePathGate(abs).ok) return true;
-  const forms = [`vault:${rel}`, `vault:${rel}/`, `hq:${rel}`, `file:${abs}`, `file:${abs}/`];
-  if (forms.some((f) => wall.checkUri(f).blocked)) return true;
+  // Review r2 P2-1: null is a path that needs more than KTD14_SUFFIXES_MAX suffix checks: refused (fail closed).
+  const forms = belowRootUriForms(rel, abs, wall);
+  if (forms === null || forms.some((f) => wall.checkUri(f).blocked)) return true;
+  // Review r1 P1-1: a kept path (the workspace upload) becomes the stored note uri (vault_path, source_uri, chunk
+  // uris), so its folder and file names meet the same check as any string crossing the MCP boundary (path_gated).
+  if (withheld([rel])) return true;
   if (mentionsProtectedName(rel) || requestsSignal(`${rel}/`) || /(^|\/)requests(\/|$)/i.test(rel)) return true;
   const soft = compileWall(wall.rules, []).check('facts', { source_uri: `vault:${rel}`, kind: 'other', subject: null, text: rel });
   return soft.blocked;
+}
+
+/**
+ * The uris belowRootRefused gives the wall's hard uri rules (wall.checkUri) for an entry below an input root: the
+ * relative path (file and directory forms, vault: and hq:) and the absolute path. docs/plans/2026-12-01-bulk-import-preview.md
+ * KTD14: a vault-rooted hard rule (`Work/intake/**`) holds wherever the input's own root starts, so a suffix of the
+ * relative path is checked too. Fail closed, like componentRefused for one-folder rules. Review r1 P1-2: a suffix is
+ * added only when it can hit what the whole path's forms miss (suffixMayHit: its first part can start such a rule, it
+ * follows a part holding `#`, or it starts at a later `lanes/`); any other suffix's uri forms hit nothing that the whole
+ * path's forms do not hit already. Review r2 P2-1: linear for every input, not only for plain paths: at most
+ * KTD14_SUFFIXES_MAX suffixes. A path that needs more gets null (belowRootRefused refuses it, path_gated) before any
+ * suffix is built, so a path costs at most 5 + 2 x KTD14_SUFFIXES_MAX uri checks.
+ */
+export function belowRootUriForms(rel: string, abs: string, wall: Wall = seedWall()): string[] | null {
+  const forms = [`vault:${rel}`, `vault:${rel}/`, `hq:${rel}`, `file:${abs}`, `file:${abs}/`];
+  const segs = rel.split('/');
+  const sr = suffixRule(wall);
+  // Each part percent-decoded once, as the wall decodes a uri (src/wall.ts pctDecode; a part without `%` or a surrogate
+  // decodes to itself).
+  const decoded = segs.map((s) => (s.includes('%') || /[\uD800-\uDFFF]/.test(s) ? pctDecode(s) : s));
+  let suffixes = 0;
+  for (let i = 1; i < segs.length; i++) {
+    if (!suffixMayHit(segs[i]!, decoded[i]!, segs[i - 1]!, decoded[i - 1]!, sr)) continue;
+    if (++suffixes > KTD14_SUFFIXES_MAX) return null;
+    const tail = segs.slice(i).join('/');
+    forms.push(`vault:${tail}`, `vault:${tail}/`);
+  }
+  return forms;
+}
+
+/**
+ * Review r2 P2-1 of #69: the suffixes belowRootUriForms checks at most. A path whose later parts would need more (they
+ * can start a rooted rule, hold `lanes`, or follow a part holding `#`, as written or percent-decoded) is refused.
+ */
+export const KTD14_SUFFIXES_MAX = 2;
+
+/**
+ * Does this path part hold `#`, as written or percent-decoded as the wall decodes a uri (src/wall.ts pctDecode, to a
+ * fixed point)? The wall cuts a uri's path at its first `#` (uriPath). One owner: suffixMayHit and the upload path rule
+ * (src/import-upload.ts uploadPathProblem; review r2 P2-1).
+ */
+export function partHoldsHash(part: string, decoded: string = pctDecode(part)): boolean {
+  return part.includes('#') || decoded.includes('#');
+}
+
+/** What a suffix check can add over the whole path's own uri forms (review r1 P1-2; one entry per compiled wall). */
+interface SuffixRule {
+  /**
+   * First segments (upper-case) of the hard path_glob rules anchored at the root (not starting with `**`). null when one
+   * starts with a glob segment: then every suffix is checked.
+   */
+  starts: ReadonlySet<string> | null;
+  /** The wall has a hard lane rule: it reads the lane after the first `lanes/` of a uri, so a later one needs its own suffix. */
+  lanes: boolean;
+}
+const SUFFIX_RULES = new WeakMap<Wall, SuffixRule>();
+function suffixRule(wall: Wall): SuffixRule {
+  let s = SUFFIX_RULES.get(wall);
+  if (!s) {
+    let starts: Set<string> | null = new Set();
+    for (const r of wall.rules) {
+      if (!r.hard || r.kind !== 'path_glob' || r.pattern.startsWith('**')) continue;
+      const first = r.pattern.split('/')[0]!;
+      if (/[*?]/.test(first)) {
+        starts = null;
+        break;
+      }
+      starts.add(first.toUpperCase());
+    }
+    s = { starts, lanes: wall.rules.some((r) => r.hard && r.kind === 'lane') };
+    SUFFIX_RULES.set(wall, s);
+  }
+  return s;
+}
+
+/**
+ * Review r1 P1-2: can a uri whose path starts with this part (`before` is the part in front of it; `dec` and `beforeDec`
+ * the two percent-decoded) hit a rule the whole path's forms miss? Three ways only:
+ *   * the wall cuts a uri's path at its first `#` (src/wall.ts uriPath), so behind a part holding one (as written or
+ *     percent-decoded) only a suffix shows the rest of the path to the path rules;
+ *   * the wall reads the lane after the first `lanes/` of a uri only;
+ *   * a rooted rule matches from the start of the uri's path, in the forms the wall builds (uriPath of the uri as written
+ *     and percent-decoded, each also wall-normalised), case-insensitively; so the part is compared in those forms.
+ */
+function suffixMayHit(part: string, dec: string, before: string, beforeDec: string, sr: SuffixRule): boolean {
+  if (sr.starts === null) return true;
+  if (partHoldsHash(before, beforeDec)) return true;
+  if (sr.lanes && (part.includes('lanes') || dec.includes('lanes'))) return true;
+  const forms = [uriPath(`vault:${part}`)];
+  if (dec !== part) forms.push(uriPath(`vault:${dec}`));
+  return [...forms, ...forms.map(wallNorm)].some((f) => sr.starts!.has(f.split('/')[0]!.toUpperCase()));
 }
 
 /** Folder names of the wall's root-anchored hard rules (`<name>/**`: plankiva, personal, raw, ...), lower-case. */
@@ -464,18 +567,27 @@ export function hardFolderNames(wall: Wall = seedWall()): Set<string> {
   return out;
 }
 
-const ClientCo_FOLDERS = new Set(ClientCo_PREFIXES.map((p) => p.replace(/\/+$/, '').toLowerCase()));
+const CLIENT_FOLDERS = new Set(CLIENT_PREFIXES.map((p) => p.replace(/\/+$/, '').toLowerCase()));
+
+/**
+ * Does any component of the path name the CLIENT folder (case-insensitive)? The rule componentRefused
+ * applies under a non-client scope, and the one the workspace upload uses to give such a note scope client
+ * (src/import-upload.ts uploadScope).
+ */
+export function clientComponent(path: string): boolean {
+  return path.split(/[\\/]+/).filter(Boolean).some((x) => CLIENT_FOLDERS.has(x.toLowerCase()));
+}
 
 /**
  * Security review r1 (re-check): the vault's root-anchored folder rules must hold whatever root the
  * user passes (the folder itself, a parent of the vault, or a nested copy). Every component of the
- * ABSOLUTE path is checked: a hard folder name refuses (path_gated); a ClientCo folder under a non-clientco
+ * ABSOLUTE path is checked: a hard folder name refuses (path_gated); a CLIENT folder under a non-client
  * scope refuses (scope_mismatch). Fail closed: an unrelated folder of the same name refuses too.
  */
 export function componentRefused(absPath: string, scope: string, names: ReadonlySet<string> = hardFolderNames()): 'path_gated' | 'scope_mismatch' | null {
   const parts = absPath.split(/[\\/]+/).filter(Boolean).map((x) => x.toLowerCase());
   if (parts.some((x) => names.has(x))) return 'path_gated';
-  if (scope !== 'client' && parts.some((x) => ClientCo_FOLDERS.has(x))) return 'scope_mismatch';
+  if (scope !== 'client' && clientComponent(absPath)) return 'scope_mismatch';
   return null;
 }
 
@@ -489,12 +601,23 @@ export const CARRIED_KEYS = ['locks', 'related'] as const;
 export interface AdapterOptions {
   /**
    * Carry a strictly valid `standing_locks:` (carriedStandingLocks). Set only by the hosted
-   * personal-workspace import (src/workspace-write.ts); the CLI import into the work tenant leaves it off, so an
-   * import can never make a team standing rule.
+   * personal-workspace import (src/workspace-write.ts); the CLI import into Sovra leaves it off, so an
+   * import can never make a Sovra standing rule.
    */
   standingLocks?: boolean;
+  /**
+   * Keep each note's relative path below the input root (StagedNote.path; part of the staged identity).
+   * Set only by the hosted workspace upload (src/workspace-write.ts); prepareImport then lays the
+   * filtered notes out by that path (docs/plans/2026-12-01-bulk-import-preview.md KTD4).
+   */
+  keepPaths?: boolean;
   /** Logical names of top-level files (ImportInput.names). */
   names?: ReadonlyMap<string, string> | undefined;
+  /**
+   * Use frontmatter `kind` when it is chat, journal, memory or decision. Default off: a markdown
+   * note is staged as memory, which is what the upload and the CLI import do.
+   */
+  honorFrontmatterKind?: boolean;
 }
 
 /**
@@ -548,9 +671,10 @@ export function importMarkdownFolder(real: string, st: Stager, c: InputCounts, s
     }
     for (const e of entries) {
       if (++walked > IMPORT_CAPS.walkedFiles) throw new ImportInputError(`import refused: a markdown folder has more than ${IMPORT_CAPS.walkedFiles} entries`);
-      // The name every check and the title fallback see (a logical name only for top-level files).
+      // The name every check and the title fallback see (a logical name only for top-level files; it may
+      // be a relative path, and then every segment counts for the dot rule).
       const name = (depth === 0 ? o.names?.get(e.name) : undefined) ?? e.name;
-      if (name.startsWith('.')) {
+      if (name.split('/').some((seg) => seg.startsWith('.'))) {
         c.skipped.dot++; // .obsidian, .trash, .git: never read
         continue;
       }
@@ -614,6 +738,8 @@ export function importMarkdownFolder(real: string, st: Stager, c: InputCounts, s
         c.skipped.no_date++;
         continue;
       }
+      const rawKind = typeof fm?.['kind'] === 'string' ? fm['kind'].trim() : '';
+      const kind: StageKind = o.honorFrontmatterKind === true && (HQ_KINDS as readonly string[]).includes(rawKind) ? rawKind as StageKind : 'memory';
       const extra: Frontmatter = {};
       for (const k of CARRIED_KEYS) {
         const v = fm?.[k];
@@ -622,7 +748,7 @@ export function importMarkdownFolder(real: string, st: Stager, c: InputCounts, s
       const standing = o.standingLocks === true && fm ? carriedStandingLocks(fm) : null;
       if (standing) extra[STANDING_MARKER_KEY] = standing;
       // Body kept as written: its own H2 entries stay entries (a timestamped, headed one can become a structured record).
-      st.stage(c, { kind: 'memory', date, title, source: 'markdown', body, extra });
+      st.stage(c, { kind, date, title, source: 'markdown', body, extra, ...(o.keepPaths === true ? { path: rel } : {}) });
     }
   };
   walk(real, 0, '');
@@ -702,7 +828,7 @@ export function remoteRepo(url: string): string | null {
 }
 
 /**
- * Security review (PR2 update 3, M1): the wall's hard `repo` rules (ClientCo repos, agent config
+ * Security review (PR2 update 3, M1): the wall's hard `repo` rules (CLIENT repos, agent config
  * backups, ...) apply to a local clone too: its folder name and every remote's owner/repo.
  */
 export function gitRepoRefused(folderName: string, remotes: readonly string[], wall: Wall = seedWall()): boolean {

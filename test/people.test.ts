@@ -19,15 +19,15 @@ import type { Db } from '../src/db.ts';
 
 const CLI = fileURLToPath(new URL('../src/cli.ts', import.meta.url));
 const FAKE_OWNER = ['postgresql://', 'owner', ':', 'fakeOwnerPw', '@', 'ep-fake-1', '.eu-central-1.aws.neon.tech/zeusi'].join('');
-// Synthetic walled value assembled at runtime (hard Plankiva rule, migrations 0011).
-const WALLED = ['Plan', 'kiva P'].join('');
+// Synthetic walled value assembled at runtime (hard Plaankiva rule, migrations 0011).
+const WALLED = ['Plan', 'nnkiva P'].join('');
 const SOURCE_TEXT = 'synthetic: the owner asked to seed the people table with owner';
 
 let db: Db;
 
 const flags = (over: RawPersonFlags = {}): RawPersonFlags => ({
   handle: 'owner', displayName: 'the owner', kind: 'human', org: 'work', scope: 'work',
-  sourceUri: 'zeusi:test/people-add/owner', sourceTs: '2026-11-17T03:13:00+01:00', sourceText: SOURCE_TEXT, host: 'testhost',
+  sourceUri: 'zeusi:test/people-add/owner', sourceTs: '2026-11-17T03:13:00+01:00', sourceText: SOURCE_TEXT, host: 'mini',
   ...over,
 });
 
@@ -45,7 +45,7 @@ function cli(args: string[], extraEnvFile = '') {
 }
 
 const ADD = ['people', 'add', '--handle', 'owner', '--display-name', 'the owner', '--kind', 'human', '--org', 'work', '--scope', 'work',
-  '--source-uri', 'zeusi:test/people-add/owner', '--source-ts', '2026-11-17T03:13:00+01:00', '--source-text', SOURCE_TEXT, '--host', 'testhost'];
+  '--source-uri', 'zeusi:test/people-add/owner', '--source-ts', '2026-11-17T03:13:00+01:00', '--source-text', SOURCE_TEXT, '--host', 'mini'];
 
 before(async () => {
   db = await pgliteDb();
@@ -68,7 +68,7 @@ test('people add: inserts the person and one ingest_runs row (cli:people-add, ma
   });
   const run = (await db.query<{ importer: string; host: string; mode: string; status: string; finished: boolean; counts: unknown }>(
     `SELECT importer, host, mode, status, finished_at IS NOT NULL AS finished, counts FROM zeusi.ingest_runs WHERE id = $1`, [r.runId])).rows[0]!;
-  assert.deepEqual(run, { importer: PEOPLE_IMPORTER, host: 'testhost', mode: 'manual', status: 'ok', finished: true, counts: { inserted: 1 } });
+  assert.deepEqual(run, { importer: PEOPLE_IMPORTER, host: 'mini', mode: 'manual', status: 'ok', finished: true, counts: { inserted: 1 } });
 });
 
 test('people add: an existing handle is reported and nothing changes (no update, no new run)', async () => {
@@ -111,7 +111,7 @@ test('people add: a walled value is refused by the trigger; the whole transactio
 });
 
 test('people add: invalid handles and missing / bad flags are refused offline', () => {
-  for (const handle of ['the owner', '-owner', 'ow ner', 'owner!', '', 'a'.repeat(65), 'zeus/x']) {
+  for (const handle of ['the owner', '-owner', 'ma jd', 'owner!', '', 'a'.repeat(65), 'zeus/x']) {
     assert.throws(() => validatePerson(flags({ handle })), ValidationError, handle);
   }
   assert.throws(() => validatePerson(flags({ sourceUri: ' ' })), /--source-uri/);
@@ -131,7 +131,7 @@ test('people add: invalid handles and missing / bad flags are refused offline', 
   // --host is required: no machine-name default (P2-3).
   assert.throws(() => validatePerson(flags({ host: undefined })), /missing or empty: --host/);
   assert.throws(() => validatePerson(flags({ host: ' ' })), /--host/);
-  assert.throws(() => validatePerson(flags({ host: 'workstation.local' })), /--host must be a short label/);
+  assert.throws(() => validatePerson(flags({ host: 'Mac-Mini.local' })), /--host must be a short label/);
 });
 
 test('people add: the exists path leaves no transaction open (P2-1)', async () => {
@@ -153,7 +153,7 @@ test('people: an http(s) source_uri is never echoed by --dry-run or list (P2-2)'
   const url = ['https://', 'chat.example', '.com/c/abc123?msg=42'].join('');
   assert.equal(displayUri(url), 'https://…');
   assert.equal(displayUri(['HTTP://', 'x.example/y'].join('')), 'http://…');
-  for (const keep of ['manual:people/owner', 'zeusi:test/x', 'chat:example-thread', 'hq:example-thread']) assert.equal(displayUri(keep), keep);
+  for (const keep of ['manual:people/owner', 'zeusi:test/x', 'chat:example-thread-b', 'hq:example-thread']) assert.equal(displayUri(keep), keep);
   const plan = formatPlan(validatePerson(flags({ handle: 'url-person', sourceUri: url })));
   assert.match(plan, /source_uri=https:\/\/… source_sha256=/);
   assert.ok(!plan.includes('example'), 'no part of the URL is printed');

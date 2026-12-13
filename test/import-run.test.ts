@@ -167,7 +167,7 @@ test('import (AE8): real run as zeusi_mini_ingest into product: notes manual wit
   }
   assert.equal((await db.query<{ n: number }>(`SELECT count(*)::int AS n FROM zeusi.ingest_runs WHERE importer = 'onboard-import'`)).rows[0]!.n, 2);
 
-  // Scope isolation: a reader limited to scope team sees none of the product import.
+  // Scope isolation: a reader limited to scope work sees none of the product import.
   await db.exec(`SET ROLE ${WORK_SCOPE_ONLY}`);
   try {
     assert.equal((await db.query<{ n: number }>(`SELECT count(*)::int AS n FROM zeusi.notes WHERE vault_path LIKE 'import:%'`)).rows[0]!.n, 0);
@@ -210,7 +210,7 @@ test('import (P1): structured decisions, rules and focus land only with an exist
     kind: 'lock', said_at_precision: 'minute', exact_words: LOCK_LINE.exact_words, exact_words_verbatim: false, applies_to: ['northbank', 'prod'],
     linked_repo: 'Synthetic-Org/northbank', linked_pr: 42, scope: 'work', source_kind: 'manual', who: 'synthetic-owner', source_uri: undefined,
   });
-  assert.match(String(d[0]!['source_uri']), /^import:team\/entry\/[0-9a-f]{16}$/);
+  assert.match(String(d[0]!['source_uri']), /^import:work\/entry\/[0-9a-f]{16}$/);
   const f = (await db.query<{ kind: string; subject: string; text: string }>(`SELECT kind, subject, text FROM zeusi.facts_current WHERE source_uri LIKE 'import:%' ORDER BY kind`)).rows;
   assert.deepEqual(f.map((x) => [x.kind, x.subject]), [['rule', 'synthetic-review'], ['state', 'synthetic-quarter']]);
   const sruns = (await db.query<{ status: string }>(`SELECT status FROM zeusi.ingest_runs WHERE importer = $1`, [STRUCTURED_IMPORTER])).rows;
@@ -262,7 +262,7 @@ test('import (P1, P3): a structured entry with an IBAN is quarantined (uri + has
   }
 });
 
-test('import: input A then input B keeps A active (no deletion pass); clientco lands in folder clientco with scope clientco; a team import never produces clientco rows', async () => {
+test('import: input A then input B keeps A active (no deletion pass); client lands in folder client with scope client; a work import never produces client rows', async () => {
   const a = join(dir, 'in-a');
   const b = join(dir, 'in-b');
   mkdirSync(a);
@@ -279,9 +279,9 @@ test('import: input A then input B keeps A active (no deletion pass); clientco l
   }
   const rows = (await db.query<{ status: string; scope: string; vault_path: string }>(
     `SELECT status, scope::text, vault_path FROM zeusi.notes WHERE body LIKE '%unique-a-771%' OR body LIKE '%unique-b-772%' ORDER BY vault_path`)).rows;
-  assert.deepEqual(rows.map((r) => [r.status, r.scope, r.vault_path.split('/')[0]]), [['active', 'client', 'import:clientco'], ['active', 'work', 'import:team'], ['active', 'work', 'import:team']]);
-  assert.equal(SCOPE_PROJECT.client, 'clientco');
-  assert.equal((await db.query<{ n: number }>(`SELECT count(*)::int AS n FROM zeusi.notes WHERE vault_path LIKE 'import:team/%' AND scope = 'client'`)).rows[0]!.n, 0);
+  assert.deepEqual(rows.map((r) => [r.status, r.scope, r.vault_path.split('/')[0]]), [['active', 'client', 'import:client'], ['active', 'work', 'import:work'], ['active', 'work', 'import:work']]);
+  assert.equal(SCOPE_PROJECT.client, 'client');
+  assert.equal((await db.query<{ n: number }>(`SELECT count(*)::int AS n FROM zeusi.notes WHERE vault_path LIKE 'import:work/%' AND scope = 'client'`)).rows[0]!.n, 0);
 });
 
 test('import: resumable: a database error on one note leaves the others in; the re-run inserts the rest and skips the completed one', async () => {

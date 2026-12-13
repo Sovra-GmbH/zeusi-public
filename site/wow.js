@@ -37,20 +37,20 @@
   //    - Reduced motion: never autoplay; the poster and "Watch with sound" stay until the user presses it.
   //    - Empty data-sound-src: no button, CSS shows "Film coming soon". A preview that fails is simply removed
   //      (the poster stays); a full film that fails shows "The film could not be loaded."
-  //    Every video is inserted BELOW the overlay (and CSS stacks the overlay above it), so "Watch with sound"
-  //    stays the hit target and its focus ring stays visible while the preview plays.
+  //    Every video is inserted into the picture frame; the controls sit in the strip under it (.film-bar), so
+  //    nothing is ever laid over the film's own captions.
   (function film() {
     var root = document.getElementById('film');
     if (!root) return;
     var attr = function (n) { return (root.getAttribute(n) || '').trim(); };
     var soundSrc = attr('data-sound-src');
-    var loopSrcs = [[attr('data-loop-webm-src'), 'video/webm'], [attr('data-loop-mp4-src'), 'video/mp4']]
+    // Phones (<= 820px) get the light 720p MP4 first; then WebM, then the 1080p MP4 as the fallback.
+    var loopSrcs = [[attr('data-loop-mp4-small-src'), 'video/mp4', '(max-width: 820px)'], [attr('data-loop-webm-src'), 'video/webm'], [attr('data-loop-mp4-src'), 'video/mp4']]
       .filter(function (s) { return !!s[0]; });
     if (!soundSrc && loopSrcs.length === 0) return;
     var captions = attr('data-captions-src');
     var frame = root.querySelector('.film-frame');
     var button = root.querySelector('.film-play');
-    var overlay = root.querySelector('.film-overlay');
     var pause = root.querySelector('.film-pause');
     var posterImg = root.querySelector('.film-poster');
     var posterSrc = attr('data-poster-src') || (posterImg ? posterImg.currentSrc || posterImg.src : '');
@@ -67,7 +67,9 @@
 
     function say(msg) { if (status) status.textContent = msg; }
 
-    function below(v) { frame.insertBefore(v, overlay && overlay.parentNode === frame ? overlay : frame.firstChild); }
+    // Every video goes into the picture frame, above the poster. The controls are in the strip under the frame (.film-bar),
+    // never over the picture, so the film's own captions are never covered.
+    function below(v) { frame.appendChild(v); }
 
     // The preview's pause control follows the preview's real state (a blocked autoplay or a scroll-away pause
     // shows "Play preview"); it is hidden once the film plays with sound (native controls) or fails.
@@ -92,6 +94,7 @@
         var s = document.createElement('source');
         s.src = loopSrcs[i][0];
         s.type = loopSrcs[i][1];
+        if (loopSrcs[i][2]) s.media = loopSrcs[i][2];
         v.appendChild(s);
         last = s;
       }

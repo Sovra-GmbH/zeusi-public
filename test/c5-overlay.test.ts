@@ -26,7 +26,7 @@ import {
 import { enrollmentWraps } from '../src/workspace-keys.ts';
 import { WorkspaceWrites } from '../src/workspace-write.ts';
 import { safeMkdtemp } from './helpers/safe-tmp.ts';
-import { asLogin, asOwner, plantTeam, tenantTestDb } from './helpers/tenant-fixture.ts';
+import { asLogin, asOwner, plantWork, tenantTestDb } from './helpers/tenant-fixture.ts';
 
 /** One lexical token in every planted content value: a leak is a substring match. */
 const CANARY = 'c5canarywombat';
@@ -42,7 +42,7 @@ let OFF: string; // flag off, never overlaid
 let P: string; // the prepare -> flip -> relax -> unflip cycle
 let R: string; // the R3-2 pre-flip rollback
 let BORN: string; // flag on
-let team0: string;
+let work0: string;
 type Shape = Record<'columns' | 'relations' | 'constraints' | 'functions' | 'triggers' | 'defaults', string[]>;
 let zeusiShape0: Shape;
 
@@ -52,13 +52,13 @@ const caller = (tenantId: string, n: number) => ({
 
 before(async () => {
   db = await tenantTestDb({ writer: true });
-  await plantTeam(db);
+  await plantWork(db);
   dir = new TenantDirectory({ connectAdmin: asLogin(db, 'zeusi_tenant_admin') });
   dirOn = new TenantDirectory({ connectAdmin: asLogin(db, 'zeusi_tenant_admin'), bornEncrypted: true });
   router = new TenantRouter({ connectRuntime: asLogin(db, 'zeusi_tenant_rt'), cacheMs: 0 });
   writer = new TenantWriter({ connectWriter: asLogin(db, TENANT_WR_ROLE), check: (t) => router.check(t) });
   ww = new WorkspaceWrites({ workRoot: join(safeMkdtemp(join(tmpdir(), 'zeusi-c5-')), 'workspace-import'), openWrite: (t) => writer.open(t), encState: (t) => router.encState(t) });
-  team0 = await teamSnapshot();
+  work0 = await workSnapshot();
   zeusiShape0 = await shape('zeusi');
   OFF = ((await dir.provision('github:5101')) as { tenantId: string }).tenantId;
   P = ((await dir.provision('github:5102')) as { tenantId: string }).tenantId;
@@ -107,7 +107,7 @@ async function shape(schema: string): Promise<Shape> {
   });
 }
 
-async function teamSnapshot(): Promise<string> {
+async function workSnapshot(): Promise<string> {
   return asOwner(db, async () => JSON.stringify({
     acl: (await db.query(`SELECT c.relname, c.relacl::text AS acl, c.relrowsecurity FROM pg_class c JOIN pg_namespace n ON n.oid = c.relnamespace WHERE n.nspname = 'zeusi' ORDER BY 1`)).rows,
     fns: (await db.query(`SELECT p.proname, p.proacl::text AS acl, md5(p.prosrc) AS src FROM pg_proc p JOIN pg_namespace n ON n.oid = p.pronamespace WHERE n.nspname = 'zeusi' ORDER BY 1, 2, 3`)).rows,
@@ -206,11 +206,11 @@ test('C5 constants: the overlay literals equal the C1 envelope; every builder re
   for (const f of [prepareStatements, flipStatements, relaxStatements, (s: string) => unflipStatements(s, { tsv: true, tsvIndex: true, hnsw: true, uniques: [], targetUriIndex: true })]) {
     for (const bad of ['zeusi', 'zeusi_tenants', 'public', `zt_${'a'.repeat(25)}`]) assert.throws(() => f(bad), /not a workspace id/);
   }
-  // No overlay statement names the zeusi schema (the overlay is tenant-only, plan §5.2a).
+  // No overlay statement names the Sovra schema (the overlay is tenant-only, plan §5.2a).
   const S = `zt_${'b'.repeat(26)}`;
   const text = [...prepareStatements(S), ...flipStatements(S), ...relaxStatements(S), ...unflipStatements(S, { tsv: false, tsvIndex: false, hnsw: false, uniques: [], targetUriIndex: false })].join('\n');
   assert.doesNotMatch(text, /\bzeusi\./);
-  assert.ok(readdirSync('migrations').every((f) => !/overlay|c5/i.test(f)), 'no migration file: the team keeps the migrations unchanged');
+  assert.ok(readdirSync('migrations').every((f) => !/overlay|c5/i.test(f)), 'no migration file: Sovra keeps the migrations unchanged');
 });
 
 test('C5 flag off (§7.17 N2-5): provisioning has no overlay and no enc_progress, enc_state off; ensureWriter ready; ACL audit clean', async () => {
@@ -219,13 +219,13 @@ test('C5 flag off (§7.17 N2-5): provisioning has no overlay and no enc_progress
   assert.equal(st.encProgress, false);
   assert.equal(st.flipChecks, 0);
   assert.equal(await state(OFF), 'off');
-  assert.deepEqual(await shape(OFF), zeusiShape0, 'flag-off workspace = the team migrations, no overlay');
+  assert.deepEqual(await shape(OFF), zeusiShape0, 'flag-off workspace = Sovra migrations, no overlay');
   assert.deepEqual(await audit(OFF), []);
   assert.equal(await dir.ensureWriter(OFF), 'ready');
   assert.deepEqual(await audit(OFF), []);
 });
 
-test('C5a prepare (§7.17): every existing plain row stays valid and reads the same; shape = the team migrations + the exact overlay delta', async () => {
+test('C5a prepare (§7.17): every existing plain row stays valid and reads the same; shape = Sovra migrations + the exact overlay delta', async () => {
   const before0 = await shape(P);
   assert.deepEqual(before0, zeusiShape0);
   const cols = (await all<{ table_name: string; column_name: string }>(`SELECT table_name, column_name FROM information_schema.columns WHERE table_schema = $1 AND table_name IN ('notes', 'chunks', 'facts', 'decisions', 'decision_links')`, [P]))
@@ -247,7 +247,7 @@ test('C5a prepare (§7.17): every existing plain row stays valid and reads the s
   assert.equal(r.to, 'off', 'prepare does not move the state');
   assert.equal(await state(P), 'off');
   assert.deepEqual(await rowsOf(), rows0, 'every plain row reads exactly the same');
-  // Shape: the team migrations + overlay, spelled out here (not derived from OVERLAY_SPEC).
+  // Shape: Sovra migrations + overlay, spelled out here (not derived from OVERLAY_SPEC).
   const added: Record<string, string[]> = {
     notes: ['title_ct', 'body_ct', 'frontmatter_ct', 'vault_path_ct', 'source_uri_ct', 'vault_path_hmac', 'source_uri_hmac'],
     chunks: ['heading_path_ct', 'text_ct', 'source_uri_ct', 'text_hmac', 'source_uri_hmac'],
@@ -290,7 +290,7 @@ test('C5a prepare (§7.17): every existing plain row stays valid and reads the s
   const again = await apply(P, 'prepare');
   assert.equal(again.outcome, 'refused');
   assert.match(again.reason!, /already prepared/);
-  assert.equal(await teamSnapshot(), team0, 'the zeusi schema byte-identical');
+  assert.equal(await workSnapshot(), work0, 'Sovra zeusi schema byte-identical');
   assert.deepEqual(await shape('zeusi'), zeusiShape0);
 });
 
@@ -590,7 +590,7 @@ test('C5b unflip (§7.17, R3-2): refused while ciphertext is left; a duplicate v
   // Shape after the round trip = prepared shape (columns order aside): tsv and the plain UNIQUEs are back.
   const sh = await shape(P);
   assert.ok(sh.columns.includes('chunks.tsv:tsvector:YES'));
-  assert.equal(await teamSnapshot(), team0, 'the zeusi schema byte-identical after the whole cycle');
+  assert.equal(await workSnapshot(), work0, 'Sovra zeusi schema byte-identical after the whole cycle');
   assert.deepEqual(await shape('zeusi'), zeusiShape0);
 });
 

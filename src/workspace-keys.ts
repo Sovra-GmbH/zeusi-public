@@ -40,8 +40,8 @@ export const MAX_CREDENTIAL_ID_BYTES = 1023;
  * The flag (KTD6). Only the exact values `off`, `enroll` and `on` are understood; unset is off. Anything
  * else is off with a loud line that names the variable, never its value. `on` (C5 KTD13) = `enroll` on
  * the consent page, and provisioning applies the prepare + flip overlays to NEW workspaces. C6 (encrypted
- * writes, #47) and C7 (encrypted reads, #48) have shipped. The self-hosted default is off.
- * Wired in src/mcp.ts tenantSignupSetup (test/born-encrypted-wiring.test.ts).
+ * writes, #47) and C7 (encrypted reads, #48) have shipped; production runs `on` since Fly release v32
+ * (2026-11-20 00:20 Europe/Zurich). Wired in src/mcp.ts tenantSignupSetup (test/born-encrypted-wiring.test.ts).
  */
 export function encryptionMode(env: NodeJS.ProcessEnv): { mode: EncryptionMode; log?: string } {
   const v = env[ENCRYPTION_FLAG_ENV];
@@ -151,7 +151,7 @@ function withKey<T>(key: Buffer, fn: (k: Buffer) => T): T {
 
 /**
  * A fresh DEK wrapped under the passkey PRF output (HKDF, never the raw output) and under a fresh
- * recovery code. Throws EnvelopeError on a malformed input (wrong PRF length, team tenant, ...).
+ * recovery code. Throws EnvelopeError on a malformed input (wrong PRF length, work tenant, ...).
  */
 export function enrollmentWraps(o: {
   tenant: string; prfOutput: Uint8Array; credentialId: Uint8Array; prfSalt: Uint8Array; newDek?: (() => Buffer) | undefined;

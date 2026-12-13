@@ -11,7 +11,7 @@ import {
   tenantStatements, TenantDdlError,
 } from '../src/tenant-ddl.ts';
 import { TenantDirectory, TenantError } from '../src/tenants.ts';
-import { asLogin, asOwner, plantTeam, tenantTestDb } from './helpers/tenant-fixture.ts';
+import { asLogin, asOwner, plantWork, tenantTestDb } from './helpers/tenant-fixture.ts';
 
 const S = `zt_${'a'.repeat(26)}`;
 let db: Db;
@@ -19,7 +19,7 @@ let dir: TenantDirectory;
 
 before(async () => {
   db = await tenantTestDb();
-  await plantTeam(db);
+  await plantWork(db);
   dir = new TenantDirectory({ connectAdmin: asLogin(db, 'zeusi_tenant_admin') });
 });
 after(async () => db.close());
@@ -88,7 +88,7 @@ test('tenant-ddl: the real migrations transform cleanly; the role files are excl
       assert.equal(classifyStatement(s).keep, true);
     }
   }
-  // 0010's work-scope read policy (a DO block) is dropped; its scope enum value is kept.
+  // 0010's Sovra read policy (a DO block) is dropped; its scope enum value is kept.
   const f10 = files.find((f) => f.name === '0010_wall_client_admit.sql')!;
   assert.ok(f10.statements.some((s) => /ADD VALUE IF NOT EXISTS 'client'/.test(s)));
   assert.ok(!f10.statements.some((s) => /POLICY/.test(s)));
@@ -117,7 +117,7 @@ async function shape(schema: string): Promise<Record<string, string[]>> {
   });
 }
 
-async function teamSnapshot(): Promise<string> {
+async function workSnapshot(): Promise<string> {
   return asOwner(db, async () => JSON.stringify({
     acl: (await db.query(`SELECT c.relname, c.relacl::text AS acl, c.relrowsecurity FROM pg_class c JOIN pg_namespace n ON n.oid = c.relnamespace WHERE n.nspname = 'zeusi' ORDER BY 1`)).rows,
     fnacl: (await db.query(`SELECT p.proname, p.proacl::text AS acl FROM pg_proc p JOIN pg_namespace n ON n.oid = p.pronamespace WHERE n.nspname = 'zeusi' ORDER BY 1, 2`)).rows,
@@ -131,18 +131,18 @@ async function teamSnapshot(): Promise<string> {
 let provisioned: string;
 
 test('tenant-ddl (PGlite): a workspace provisioned as zeusi_tenant_admin has the shape of zeusi; zeusi itself is unchanged', async () => {
-  const beforeSnap = await teamSnapshot();
+  const beforeSnap = await workSnapshot();
   const r = await dir.provision('github:9001');
   assert.equal(r.kind, 'created');
   provisioned = (r as { tenantId: string }).tenantId;
   const [a, b] = [await shape('zeusi'), await shape(provisioned)];
   for (const k of Object.keys(a)) assert.deepEqual(b[k], a[k], `${k} differ`);
-  assert.equal(await teamSnapshot(), beforeSnap, 'zeusi ACLs, policies and row counts are unchanged');
+  assert.equal(await workSnapshot(), beforeSnap, 'zeusi ACLs, policies and row counts are unchanged');
   const applied = await asOwner(db, async () => (await db.query<{ filename: string }>(`SELECT filename FROM "${provisioned}".schema_migrations ORDER BY 1`)).rows.map((x) => x.filename));
   assert.deepEqual(applied, listMigrations().map((f) => f.name).filter((n) => !TENANT_EXCLUDED_FILES.includes(n)));
 });
 
-test('tenant-ddl (PGlite): workspace objects are granted only to the owner and the workspace role; no the team role can read them', async () => {
+test('tenant-ddl (PGlite): workspace objects are granted only to the owner and the workspace role; no Sovra role can read them', async () => {
   await asOwner(db, async () => {
     const role = `${provisioned}_r`;
     assert.deepEqual((await db.query(TENANT_ACL_AUDIT_SQL, [provisioned, role])).rows, []);
@@ -163,14 +163,14 @@ test('tenant-ddl (PGlite): workspace objects are granted only to the owner and t
 });
 
 test('tenant-ddl (PGlite): TENANT_READ_TABLES is exactly what zeusi_read may SELECT in zeusi', async () => {
-  const team = await asOwner(db, async () => (await db.query<{ relname: string }>(
+  const work = await asOwner(db, async () => (await db.query<{ relname: string }>(
     `SELECT c.relname FROM pg_class c JOIN pg_namespace n ON n.oid = c.relnamespace
       WHERE n.nspname = 'zeusi' AND c.relkind IN ('r', 'v', 'p') AND has_table_privilege('zeusi_read', c.oid, 'SELECT') ORDER BY 1`)).rows.map((r) => r.relname));
-  assert.deepEqual([...TENANT_READ_TABLES].sort(), team);
+  assert.deepEqual([...TENANT_READ_TABLES].sort(), work);
 });
 
 test('tenant-ddl (PGlite): a grant that slips the statement filter is caught by the ACL audit; nothing is committed', async () => {
-  // To a team role: the epilogue's REVOKE ... FROM PUBLIC would not remove it (a PUBLIC grant it would).
+  // To a Sovra role: the epilogue's REVOKE ... FROM PUBLIC would not remove it (a PUBLIC grant it would).
   const sneaky = `DO $$ BEGIN EXECUTE 'GR' || 'ANT SELECT ON zeusi.notes TO zeusi_read'; END $$;`;
   assert.equal(classifyStatement(sneaky).keep, true, 'the filter alone does not see it');
   const files: MigrationFile[] = [...listMigrations(), { name: '9998_sneaky.sql', sha256: '0'.repeat(64), sql: sneaky }];

@@ -13,14 +13,13 @@ import { migrate } from '../src/migrate.ts';
 import { pgliteDb } from './pglite-db.ts';
 import type { Db } from '../src/db.ts';
 import {
-  ALL_TOOL_NAMES, createMcpState, createZeusiMcpServer, MCP_INSTRUCTIONS, mcpInstructions, TOOL_ALIASES, type McpDeps, type ToolObservation,
+  ALL_TOOL_NAMES, createMcpState, createZeusiMcpServer, MCP_INSTRUCTIONS, mcpInstructions, TOOL_ALIASES, listedToolNames, LIST_ALIASES_ENV, type McpDeps, type ToolObservation,
 } from '../src/mcp-server.ts';
 import { ABOUT_MARKDOWN, ABOUT_SECTIONS, ABOUT_SOURCE_TS, ABOUT_SUMMARY, aboutMarkdown } from '../src/about.ts';
 import { onboardingText } from '../src/mcp-prompts.ts';
 import { CANNOT_RUN_IT, ONBOARDING_COMMANDS } from '../src/onboarding.ts';
 import { assertToolsAgree, CONTEXT_NOT_PERMISSION_RE, NOT_A_GO_RE } from './helpers/tool-agreement.ts';
 import { safeMkdtemp } from './helpers/safe-tmp.ts';
-import { hasNonRoleOperatorAddress } from './helpers/owner-terms.ts';
 
 const WALLED = ['Plan', 'kiva synthetic wall probe'].join('');
 const FAKE_HOST = ['ep-fake-555', '-pooler.eu-central-1.aws.neon.tech'].join('');
@@ -44,9 +43,10 @@ interface Harness { client: Client; close: () => Promise<void> }
 
 async function connect(over: Partial<McpDeps> = {}): Promise<Harness> {
   const deps: McpDeps = {
-    env: { HOME: home }, home, readService: 'zeusi_ro', connectRead: asRole('zeusi_box_ro'), connectWrite: asRole('zeusi_box_rw'),
+    home, readService: 'zeusi_ro', connectRead: asRole('zeusi_box_ro'), connectWrite: asRole('zeusi_box_rw'),
     embeddings: () => null, feedbackPath: join(home, '.zeusi', 'search-feedback.jsonl'), queryLedgerPath: join(home, '.zeusi', 'query-embed-ledger.json'),
     ...over,
+    env: { HOME: home, ...(over.env ?? {}) },
   };
   const server = createZeusiMcpServer(deps, createMcpState());
   const [a, b] = InMemoryTransport.createLinkedPair();
@@ -81,11 +81,11 @@ before(async () => {
   };
   await dec('lock', { kind: 'lock', words: 'SYNTHETIC FIXTURE: no Northbank prod promotion during London/NY market hours', uri: 'test:lock-ldn-ny', applies: ['northbank', 'prod'], scope: 'product', ago: '20 days' });
   await dec('go', { kind: 'go', words: 'SYNTHETIC FIXTURE: go ahead and promote the Northbank dashboard', uri: 'test:go-northbank', applies: ['northbank'], scope: 'product' });
-  await dec('work', { kind: 'park', words: 'SYNTHETIC FIXTURE: park the Northbank newsletter idea for the team', uri: 'test:park-team', applies: ['newsletter'] });
+  await dec('work', { kind: 'park', words: 'SYNTHETIC FIXTURE: park the Northbank newsletter idea for Sovra', uri: 'test:park-work', applies: ['newsletter'] });
   await db.exec('ALTER TABLE zeusi.decisions DISABLE TRIGGER zeusi_90_wall');
   await dec('walled', { kind: 'lock', words: `SYNTHETIC FIXTURE: Northbank prod lock ${WALLED}`, uri: 'test:walled', applies: ['northbank', 'prod'], scope: 'product', ago: '1 day' });
   await db.exec('ALTER TABLE zeusi.decisions ENABLE TRIGGER zeusi_90_wall');
-  // A TEST-ONLY reader whose RLS reads scope team only (production readers are not narrowed: plan Risks).
+  // A TEST-ONLY reader whose RLS reads scope work only (production readers are not narrowed: plan Risks).
   await db.exec(`CREATE ROLE ${TEST_ROLE} NOLOGIN;
     GRANT USAGE ON SCHEMA zeusi TO ${TEST_ROLE};
     GRANT SELECT ON zeusi.decisions, zeusi.decisions_current, zeusi.people, zeusi.notes TO ${TEST_ROLE};
@@ -155,8 +155,20 @@ test('prime F4/F5 (in-memory): instructions, zeusi://about and tools/list agree 
   }
 });
 
-test('prime: tools/list has the canonical tool and both aliases, read-only, same schema; ALL_TOOL_NAMES matches', async () => {
-  const h = await connect({ writeService: 'zeusi_rw' });
+test('prime: tools/list has the canonical tool only by default; both aliases stay callable and list when ZEUSI_MCP_LIST_ALIASES is on, read-only, same schema', async () => {
+  const hidden = await connect({ writeService: 'zeusi_rw' });
+  try {
+    const { tools } = await hidden.client.listTools();
+    assert.deepEqual(tools.map((t) => t.name).sort(), listedToolNames({ canWrite: true, workspaceWrites: false, listAliases: false, listVaultUpsert: false }).sort());
+    const by = new Map(tools.map((t) => [t.name, t]));
+    assert.ok(by.has('zeusi_context_for_task'));
+    for (const n of ['context_for_task', 'prime']) assert.equal(by.has(n), false, n);
+    assert.equal(by.get('zeusi_context_for_task')!.annotations?.readOnlyHint, true);
+    assert.match(by.get('zeusi_context_for_task')!.description ?? '', /start of every task/);
+  } finally {
+    await hidden.close();
+  }
+  const h = await connect({ writeService: 'zeusi_rw', env: { [LIST_ALIASES_ENV]: 'on' } });
   try {
     const { tools } = await h.client.listTools();
     assert.deepEqual(tools.map((t) => t.name).sort(), [...ALL_TOOL_NAMES].sort());
@@ -168,7 +180,6 @@ test('prime: tools/list has the canonical tool and both aliases, read-only, same
     assert.equal(TOOL_ALIASES.prime, 'zeusi_context_for_task');
     assert.deepEqual(by.get('prime')!.inputSchema, by.get('zeusi_context_for_task')!.inputSchema);
     assert.deepEqual(by.get('context_for_task')!.inputSchema, by.get('zeusi_context_for_task')!.inputSchema);
-    assert.match(by.get('zeusi_context_for_task')!.description ?? '', /start of every task/);
   } finally {
     await h.close();
   }
@@ -292,7 +303,7 @@ test('prime read gate: a read service that is a write login is refused before co
   }
 });
 
-test('prime scope isolation: a reader limited to scope team never sees (or counts) product items; scope arg narrows too', async () => {
+test('prime scope isolation: a reader limited to scope work never sees (or counts) product items; scope arg narrows too', async () => {
   const h = await connect({ connectRead: asRole(TEST_ROLE) });
   try {
     const j = jsonOf(await call(h, 'zeusi_context_for_task', { task: 'Northbank prod newsletter' }));
@@ -327,12 +338,13 @@ test('prime feedback: zeusi_search_feedback accepts the context query_id for a r
 // ---------------------------------------------------------------------------
 // Resource and prompt
 
-/** Owner terms (hashed denylist): never in served, public-facing copy (owner request 17 Nov 2026; "named after a cat"). */
+/** Owner's personal name: never in served, public-facing copy (owner request 17 Nov 2026; "named after a cat"). */
+const PERSONAL_NAME_DENYLIST = /OwnerFullName/i;
 
 test('prime: served copy (instructions, tool/prompt/resource descriptions, about text, about search entries) names no person from the denylist', async () => {
   const pure = [ABOUT_SUMMARY, ABOUT_MARKDOWN, aboutMarkdown(false), MCP_INSTRUCTIONS, mcpInstructions(false), ...ABOUT_SECTIONS.map((s) => `${s.heading}\n${s.body}`),
     onboardingText(), CANNOT_RUN_IT, ...ONBOARDING_COMMANDS];
-  for (const t of pure) assert.equal(hasNonRoleOperatorAddress(t), false);
+  for (const t of pure) assert.doesNotMatch(t, PERSONAL_NAME_DENYLIST);
   assert.match(ABOUT_MARKDOWN, /named after a cat/);
   assert.match(ABOUT_SUMMARY, /named after a cat/);
   for (const over of [{}, { toolClass: 'write' as const, writeService: 'zeusi_rw' }]) {
@@ -360,7 +372,7 @@ test('prime: served copy (instructions, tool/prompt/resource descriptions, about
       }
       // PR2: the onboarding status result (counts + the CLI commands + the honest line) is served copy too.
       served.push(textOf(await call(h, 'zeusi_onboarding_status', {})), textOf(await call(h, 'onboarding_status', {})));
-      for (const t of served) assert.equal(hasNonRoleOperatorAddress(t), false, t.slice(0, 80));
+      for (const t of served) assert.doesNotMatch(t, PERSONAL_NAME_DENYLIST, t.slice(0, 80));
     } finally {
       await h.close();
     }

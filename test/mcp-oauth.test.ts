@@ -10,7 +10,7 @@ import {
   CLAUDE_CALLBACK, EXACT_REDIRECTS, cimdUrlOk, isPublicAddress, oauthFromEnv, parseScope, pkceChallenge, pkceVerify, redirectAllowed, redirectMatches,
   validateCimd, GITHUB_CLIENT_ID_ENV, GITHUB_CLIENT_SECRET_ENV, SIGNING_KEY_ENV,
 } from '../src/mcp-oauth.ts';
-import { isOperatorMember, liveGithubApi } from '../src/mcp-oauth-github.ts';
+import { isWorkMember, liveGithubApi } from '../src/mcp-oauth-github.ts';
 import { ACCESS_TTL_MS, OAuthStore, OAuthStoreError, REFRESH_TTL_MS, tenantOf } from '../src/mcp-oauth-store.ts';
 import { consentPage, errorPage, esc } from '../src/mcp-oauth-views.ts';
 import { CIMD_DOCS, EXACT_OK, LOOPBACK_OK, REDIRECT_BAD } from './fixtures/oauth-clients.ts';
@@ -157,14 +157,14 @@ test('SSRF filter: CIMD fetches go to public unicast addresses only', () => {
 // ---------------------------------------------------------------------------
 // GitHub allowlist
 
-test('operator members: OperatorOwner (any case) or a verified operator email; a near-miss and strangers are not members (they get a personal workspace)', () => {
-  assert.equal(isOperatorMember({ id: 1, login: 'OperatorOwner', verifiedEmails: [] }), true);
-  assert.equal(isOperatorMember({ id: 1, login: 'OPERATOROWNER', verifiedEmails: [] }), true);
-  assert.equal(isOperatorMember({ id: 2, login: 'someone', verifiedEmails: ['operator@example.com'] }), true);
-  assert.equal(isOperatorMember({ id: 3, login: 'someone', verifiedEmails: ['owner@example.com'] }), true);
-  assert.equal(isOperatorMember({ id: 4, login: 'someone', verifiedEmails: [HOTMAIL] }), false);
-  assert.equal(isOperatorMember({ id: 5, login: 'OperatorOwner-evil', verifiedEmails: ['x@example.com'] }), false);
-  assert.equal(isOperatorMember({ id: 6, login: 'stranger', verifiedEmails: [] }), false);
+test('Sovra members: OperatorOwner (any case) or a verified Sovra email; hotmail and strangers are not members (they get a personal workspace)', () => {
+  assert.equal(isWorkMember({ id: 1, login: 'OperatorOwner', verifiedEmails: [] }), true);
+  assert.equal(isWorkMember({ id: 1, login: 'operatorowner', verifiedEmails: [] }), true);
+  assert.equal(isWorkMember({ id: 2, login: 'someone', verifiedEmails: ['Operator@Example.com'] }), true);
+  assert.equal(isWorkMember({ id: 3, login: 'someone', verifiedEmails: ['owner@example.com'] }), true);
+  assert.equal(isWorkMember({ id: 4, login: 'someone', verifiedEmails: [HOTMAIL] }), false);
+  assert.equal(isWorkMember({ id: 5, login: 'OperatorOwner-evil', verifiedEmails: ['x@example.com'] }), false);
+  assert.equal(isWorkMember({ id: 6, login: 'stranger', verifiedEmails: [] }), false);
 });
 
 test('GitHub live client: only VERIFIED emails count; the GitHub secret goes only to the token URL', async () => {
@@ -181,7 +181,7 @@ test('GitHub live client: only VERIFIED emails count; the GitHub secret goes onl
   assert.equal(tok, 'gho_fake');
   const who = await gh.identity(tok!);
   assert.deepEqual(who, { id: 42, login: 'stranger', verifiedEmails: ['x@example.com'] });
-  assert.equal(isOperatorMember(who!), false, 'an unverified allowlisted email does not count');
+  assert.equal(isWorkMember(who!), false, 'an unverified allowlisted email does not count');
   assert.ok(seen[0]!.body.includes('client_secret='));
   assert.ok(seen.slice(1).every((s) => !s.body.includes('fake-gh-secret-value') && !s.url.includes('fake-gh-secret-value')));
 });
@@ -223,7 +223,7 @@ test('store: tokens are hashed at rest, file 0600, access works, refresh rotates
   assert.ok(s.grantForAccess(t4.accessToken));
 });
 
-test('store (open sign-up KTD7): a grant carries its workspace through rotation; a legacy grant without the field reads as team', () => {
+test('store (open sign-up KTD7): a grant carries its workspace through rotation; a legacy grant without the field reads as work', () => {
   const d = dir();
   const path = join(d, 'mcp-oauth.json');
   const s = new OAuthStore({ hashKey: KEY, path });
@@ -236,7 +236,7 @@ test('store (open sign-up KTD7): a grant carries its workspace through rotation;
   if (r === 'invalid') return;
   assert.equal(tenantOf(s.grantForAccess(r.accessToken)!), ws, 'rotation keeps the workspace');
   assert.equal(s.list().grants[0]!.tenant, ws);
-  // A file written before open sign-up: same rows, no tenant field. Loads, and reads as the team.
+  // A file written before open sign-up: same rows, no tenant field. Loads, and reads as Sovra.
   const legacy = s.createGrant({ clientId: c.client_id, subject: 'github:1', login: 'OperatorOwner', tenant: 'work' });
   const doc = JSON.parse(readFileSync(path, 'utf8')) as { grants: Array<Record<string, unknown>> };
   for (const g of doc.grants) if (g['grant_id'] === legacy.grant.grant_id) delete g['tenant'];
@@ -254,7 +254,7 @@ test('store (open sign-up KTD7): a grant cannot be created without a valid works
   const path = join(d, 'mcp-oauth.json');
   const s = new OAuthStore({ hashKey: KEY, path });
   const c = s.registerClient({ clientName: null, redirectUris: [CLAUDE_CALLBACK] });
-  for (const bad of ['', 'zeusi', 'public', 'zeusi_tenants', 'zt_short', `zt_${'A'.repeat(26)}`, `team; DROP`]) {
+  for (const bad of ['', 'zeusi', 'public', 'zeusi_tenants', 'zt_short', `zt_${'A'.repeat(26)}`, `work; DROP`]) {
     assert.throws(() => s.createGrant({ clientId: c.client_id, subject: 'github:1', login: 'x', tenant: bad }), OAuthStoreError, bad);
   }
   s.createGrant({ clientId: c.client_id, subject: 'github:1', login: 'OperatorOwner', tenant: 'work' });

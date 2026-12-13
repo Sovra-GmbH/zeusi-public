@@ -16,7 +16,7 @@ const SHA = 'ef'.repeat(32);
 export const planted = () => ({
   lock: `SYNTHETIC GUARD LOCK: ${TERM} deploy key ${fakeMaskedGoogle()}`,
   title: `${TERM} spec key ${fakeMaskedGoogle()}`,
-  repo: `team/${fakeMaskedGoogle()}`,
+  repo: `work/${fakeMaskedGoogle()}`,
   chunk: `${TERM} chunk key ${fakeMaskedGoogle()}`,
 });
 

@@ -75,7 +75,7 @@ after(async () => db.close());
 
 const IDENTITIES: Record<string, GithubIdentity> = {
   'gh-login': { id: 101, login: 'OperatorOwner', verifiedEmails: [] },
-  'gh-operator': { id: 102, login: 'operator-bot', verifiedEmails: ['operator@example.com'] },
+  'gh-work': { id: 102, login: 'work-bot', verifiedEmails: ['operator@example.com'] },
   'gh-gmail': { id: 103, login: 'other-name', verifiedEmails: ['owner@example.com'] },
   'gh-hotmail': { id: 104, login: 'hot-user', verifiedEmails: [HOTMAIL] },
   'gh-stranger': { id: 105, login: 'stranger', verifiedEmails: ['someone@example.com'] },
@@ -222,10 +222,15 @@ function hidden(html: string, name: string): string {
   return new RegExp(`name="${name}" value="([^"]+)"`).exec(html)![1]!;
 }
 
-async function approve(h: H, consent: Resp, cookie: string, decision = 'approve'): Promise<Resp> {
+/**
+ * Every sign-in that reaches consent in this file is a Sovra member on a server without personal workspaces, so every
+ * consent page here is the workspace chooser (docs/plans/2026-11-22-oauth-workspace-chooser.md): `workspace` is the
+ * pick (default the team workspace, the only one this server has; null posts none).
+ */
+async function approve(h: H, consent: Resp, cookie: string, decision = 'approve', workspace: 'work' | 'personal' | null = 'work'): Promise<Resp> {
   return send(h.port, {
     method: 'POST', path: '/oauth/consent', headers: { ...FORM, cookie },
-    body: form({ txn: hidden(consent.body, 'txn'), csrf: hidden(consent.body, 'csrf'), decision }),
+    body: form({ txn: hidden(consent.body, 'txn'), csrf: hidden(consent.body, 'csrf'), decision, ...(workspace ? { workspace } : {}) }),
   });
 }
 
@@ -441,17 +446,22 @@ test('oauth authorize: PKCE S256 is required (missing, plain, malformed -> error
 // ---------------------------------------------------------------------------
 // GitHub allowlist + consent
 
-test('oauth identity: OperatorOwner, verified operator@example.com and owner@example.com reach the unchanged the team consent; without a workspace directory, hotmail and strangers get "not available" (never "Access denied") and no grant', async () => {
+test('oauth identity: every Sovra member identity (login or verified email) reaches the workspace chooser; without a workspace directory, other identities get "not available" (never "Access denied") and no grant', async () => {
   const h = await hosted();
   try {
     const id = await dcrClient(h);
-    for (const code of ['gh-login', 'gh-operator', 'gh-gmail']) {
+    for (const code of ['gh-login', 'gh-work', 'gh-gmail']) {
       const { consent } = await toConsent(h, id, code);
       assert.equal(consent.status, 200, code);
-      assert.match(consent.body, /Allow read-only access to Zeusi/);
+      assert.match(consent.body, /<h1>Allow access to Zeusi\?<\/h1>/);
       assert.match(consent.body, /claude\.ai/, 'redirect host shown');
       assert.match(String(consent.headers['content-security-policy']), /form-action 'self' https:\/\/claude\.ai/);
-      assert.ok(!/personal workspace/i.test(consent.body), 'the team consent screen does not change');
+      // docs/plans/2026-11-22-oauth-workspace-chooser.md R2-R5: two required radios, none checked; no directory here,
+      // so the personal option is never "new, empty"; no script.
+      assert.deepEqual([...consent.body.matchAll(/<input type="radio" name="workspace" value="([a-z]+)" required>/g)].map((m) => m[1]), ['work', 'personal'], code);
+      assert.doesNotMatch(consent.body, /\schecked\b/, code);
+      assert.doesNotMatch(consent.body, /new, empty/, code);
+      assert.doesNotMatch(consent.body, /<script/, code);
     }
     for (const code of ['gh-hotmail', 'gh-stranger']) {
       const { consent } = await toConsent(h, id, code);
@@ -478,9 +488,10 @@ test('oauth consent: bound to the browser cookie and the CSRF value; deny issues
 
     const { consent, cookie } = await toConsent(h, id, 'gh-login');
     const txn = hidden(consent.body, 'txn');
-    const bad = await send(h.port, { method: 'POST', path: '/oauth/consent', headers: { ...FORM, cookie }, body: form({ txn, csrf: 'wrong', decision: 'approve' }) });
+    // With a valid pick: only the CSRF value (or the cookie) is wrong.
+    const bad = await send(h.port, { method: 'POST', path: '/oauth/consent', headers: { ...FORM, cookie }, body: form({ txn, csrf: 'wrong', decision: 'approve', workspace: 'work' }) });
     assert.equal(bad.status, 400);
-    const noCookie = await send(h.port, { method: 'POST', path: '/oauth/consent', headers: FORM, body: form({ txn, csrf: hidden(consent.body, 'csrf'), decision: 'approve' }) });
+    const noCookie = await send(h.port, { method: 'POST', path: '/oauth/consent', headers: FORM, body: form({ txn, csrf: hidden(consent.body, 'csrf'), decision: 'approve', workspace: 'work' }) });
     assert.equal(noCookie.status, 400);
 
     const deny = await approve(h, consent, cookie, 'deny');
@@ -842,7 +853,10 @@ test('oauth F4/F5: an OAuth read grant is told only about the tools it lists (no
       assert.match(x, CONTEXT_NOT_PERMISSION_RE);
       assert.match(x, NOT_A_GO_RE);
     }
-    for (const n of toolNamesIn(about)) assert.ok(names.includes(n), `about names ${n}, which is listed`);
+    for (const n of toolNamesIn(about)) {
+      const alias = !n.startsWith('zeusi_');
+      assert.equal(names.includes(n), !alias, `about names ${n}; listed=${names.includes(n)}`);
+    }
   } finally {
     await h.close();
   }
@@ -873,7 +887,8 @@ test('oauth on /mcp: an OAuth read grant lists and calls zeusi_context_for_task 
     assert.match(ir.instructions ?? '', /zeusi_context_for_task/);
     assert.ok(ir.capabilities['prompts'] && ir.capabilities['resources']);
     const names = (JSON.parse((await mcpPost(h.port, t.access, LIST)).body) as { result: { tools: Array<{ name: string }> } }).result.tools.map((x) => x.name);
-    for (const n of ['zeusi_context_for_task', 'context_for_task', 'prime']) assert.ok(names.includes(n), n);
+    assert.ok(names.includes('zeusi_context_for_task'));
+    for (const n of ['context_for_task', 'prime']) assert.equal(names.includes(n), false, n);
     assert.ok(!names.includes('zeusi_log_decision') && !names.includes('log_decision'));
     for (const n of ['zeusi_context_for_task', 'prime']) {
       const r = await mcpPost(h.port, t.access, call(n, { task: 'ship the wombat release' }));
@@ -931,7 +946,8 @@ test('oauth on /mcp (PR2 U6): an OAuth read grant lists and calls zeusi_onboardi
   try {
     const t = await tokensFor(h);
     const names = (JSON.parse((await mcpPost(h.port, t.access, LIST)).body) as { result: { tools: Array<{ name: string }> } }).result.tools.map((x) => x.name);
-    for (const n of ['zeusi_onboarding_status', 'onboarding_status']) assert.ok(names.includes(n), n);
+    assert.ok(names.includes('zeusi_onboarding_status'));
+    assert.equal(names.includes('onboarding_status'), false);
     for (const n of ['zeusi_onboarding_status', 'onboarding_status']) {
       const r = await mcpPost(h.port, t.access, call(n, {}));
       assert.equal(r.status, 200, n);

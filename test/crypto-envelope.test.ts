@@ -395,7 +395,7 @@ test('counter: EncryptionCounter tracks one key_version and refuses the write af
 
 // ------------------------------------------------------------------ validation
 
-test('validation: tenant must be a personal workspace id (copy of TENANT_ID_RE); the team is refused', () => {
+test('validation: tenant must be a personal workspace id (copy of TENANT_ID_RE); Sovra is refused', () => {
   assert.equal(TENANT_ID_RE.source, '^zt_[a-z2-7]{26}$');
   assert.ok(TENANT_ID_RE.test(T1) && TENANT_ID_RE.test(T2));
   for (const t of ['work', 'zt_short', 'ZT_' + 'a'.repeat(26), 'zt_' + 'a'.repeat(25) + '1', '', T1 + ' ']) {

@@ -117,22 +117,22 @@ test('startup rules: compact form = one line, never cut; a too-long text is list
   assert.deepEqual(x.supersedes, ['vault:a.md#lock-1']);
 });
 
-test('startup rules ranking: fact rules first, then scope (team, product, clientco, others A-Z), then newest first; ties keep input order', () => {
+test('startup rules ranking: fact rules first, then scope (work, product, client, others A-Z), then newest first; ties keep input order', () => {
   assert.deepEqual([...SCOPE_ORDER], ['work', 'product', 'client']);
   const mk = (id: string, scope: string, ts: string, origin: 'fact' | 'note_lock' = 'note_lock') => lock(0, { id, scope, source_ts: ts, origin });
   const input = [
-    mk('clientco-new', 'client', '2026-11-17T00:00:00Z'),
+    mk('client-new', 'client', '2026-11-17T00:00:00Z'),
     mk('other-z', 'zz_other', '2026-11-17T00:00:00Z'),
     mk('other-a', 'aa_other', '2026-11-01T00:00:00Z'),
     mk('tape-old', 'product', '2026-10-01T00:00:00Z'),
-    mk('team-old', 'work', '2026-09-01T00:00:00Z'),
+    mk('work-old', 'work', '2026-09-01T00:00:00Z'),
     mk('tape-new', 'product', '2026-11-10T00:00:00Z'),
-    mk('team-new-1', 'work', '2026-11-10T00:00:00Z'),
-    mk('team-new-2', 'work', '2026-11-10T00:00:00Z'),
-    mk('fact-clientco', 'client', '2026-01-01T00:00:00Z', 'fact'),
+    mk('work-new-1', 'work', '2026-11-10T00:00:00Z'),
+    mk('work-new-2', 'work', '2026-11-10T00:00:00Z'),
+    mk('fact-client', 'client', '2026-01-01T00:00:00Z', 'fact'),
   ];
   assert.deepEqual(planStartupRules(input).served.map((x) => x.id),
-    ['fact-clientco', 'team-new-1', 'team-new-2', 'team-old', 'tape-new', 'tape-old', 'clientco-new', 'other-a', 'other-z']);
+    ['fact-client', 'work-new-1', 'work-new-2', 'work-old', 'tape-new', 'tape-old', 'client-new', 'other-a', 'other-z']);
 });
 
 test('startup rules: more than REMAINDER_MAX left over -> the extra are counted in unlisted and said in the note (never silent)', () => {

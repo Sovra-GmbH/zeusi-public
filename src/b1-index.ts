@@ -33,9 +33,22 @@
 // packs the result; anything that does not open or does not match -> buildPacked() from rows (read role, SELECT
 // only, nothing written). The packed form is Buffers and typed arrays only (C0: never a JS Map of terms).
 //
-// Never logs, returns in an error, or renders a key, a term, an id list or a value.
+// Meaning vectors (docs/plans/2026-12-04-local-semantic-personal.md KTD5-KTD9): a chunk's local-model vector (int8 +
+// one scale + the 16-byte digest of the passage input it came from) lives ONLY in the vector section of a sealed v2
+// layer ('B1L2', header v 2) and, unlocked, in the packed copy's typed arrays. Vectors are kept apart from chunks:
+// a tombstone removes both, a vector record never creates a chunk, a vector without its chunk (an orphan) is never
+// packed or persisted, and coverage counts chunks only. Manifests are v 2 with vec = { embedder, todo }: todo lists
+// the chunk-id ranges that may lack a vector of that embedder (every live chunk outside them has one). A v 1 layer
+// still loads (no vectors); an old image never opens a v 2 manifest (readManifest v !== 1 -> rebuild) or layer (the
+// magic). A rebuild from rows carries a stored vector over only when its digest equals the rebuilt passage's.
+// The write hook embeds the transaction's passages, reuses unchanged ones by digest and backfills older ones within
+// LOCAL_EMBED_BOUNDS; a model miss is a count (HookStats), never a failed write.
+//
+// Never logs, returns in an error, or renders a key, a term, an id list, a vector or a value.
 
 import type { Db } from './db.ts';
+import { LOCAL_EMBED_BOUNDS, passageDigest, passageInput, type LocalEmbedBounds, type LocalEmbedder } from './local-embed.ts';
+import { LOCAL_EMBED_DIMS, LOCAL_EMBED_ID } from './local-embed-model.ts';
 import { LIFECYCLE_KEYS, STANDING_MARKER_KEY } from './lock-lifecycle.ts';
 import { B1_INDEX_TABLE } from './tenant-ddl.ts';
 import { openedRow, type B1Object, type WorkspaceKey } from './workspace-seal.ts';
@@ -51,7 +64,11 @@ export const COMPACT_SEGMENTS = 64;
 export const COMPACT_BYTES = 1024 * 1024;
 /** Rows read per statement by a build from rows. */
 export const BUILD_BATCH = 1000;
-const LAYER_MAGIC = Buffer.from('B1L1', 'ascii');
+const LAYER_MAGIC_V1 = Buffer.from('B1L1', 'ascii');
+/** v 2 layers (KTD6): the v 1 body + a vector section. An old decoder refuses the magic (IndexStale), never a misparse. */
+const LAYER_MAGIC_V2 = Buffer.from('B1L2', 'ascii');
+/** Bytes of a stored passage digest (sha256 prefix, src/local-embed.ts passageDigest). */
+export const VECTOR_DIGEST_BYTES = 16;
 const INDEX_TABLES = ['notes', 'chunks', 'facts', 'decisions', 'decision_links'] as const;
 export type IndexTable = (typeof INDEX_TABLES)[number];
 /** The frontmatter keys the index keeps (the lock lifecycle's, plus the standing marker). */
@@ -63,6 +80,13 @@ export interface DecisionEntry { id: number; exactWords: string; appliesTo: stri
 export interface LinkEntry { id: number; decisionId: number; targetKind: string; targetUri: string }
 /** A chunk's lexemes, encoded (see encodeVector); kept as bytes until the index is packed. */
 interface ChunkEntry { id: number; noteId: number; vec: Buffer }
+/**
+ * A chunk's meaning vector (KTD5-KTD7): int8 values of the unit vector, its one scale, and the digest of the passage
+ * input it was computed from. Kept apart from the chunk: it never creates one.
+ */
+export interface VectorEntry { id: number; digest: Buffer; scale: number; q: Int8Array }
+/** The vector section of a v 2 layer: whose vectors, their size and count. */
+interface VecMeta { embedder: string; dims: number; n: number }
 
 export interface TableCoverage { n: number; max: number; sum: string }
 export type Coverage = Record<IndexTable, TableCoverage>;
@@ -71,7 +95,7 @@ export type Coverage = Record<IndexTable, TableCoverage>;
 export interface ChunkTomb { id: number; note: number }
 
 interface LayerHeader {
-  v: 1;
+  v: 1 | 2;
   kind: 'base' | 'segment';
   no: number;
   generation: number;
@@ -82,11 +106,19 @@ interface LayerHeader {
   links: LinkEntry[];
   tomb: { chunks: ChunkTomb[] };
   nChunks: number;
+  /** v 2: the vector section after the chunk records (null or absent: none). */
+  vec?: VecMeta | null;
 }
+
+/** A decoded layer. `plain` is the opened buffer the entries point into (zero-filled by the caller after use). */
+interface Layer { h: LayerHeader; chunks: ChunkEntry[]; vectors: VectorEntry[]; vecEmbedder: string | null; plain: Buffer }
+
+/** Sorted, disjoint, inclusive chunk-id ranges. */
+export type IdRanges = Array<[number, number]>;
 
 interface ListedObject { no: number; generation: number; bytes: number }
 export interface Manifest {
-  v: 1;
+  v: 1 | 2;
   kind: 'manifest';
   generation: number;
   keyVersion: number;
@@ -94,6 +126,8 @@ export interface Manifest {
   base: ListedObject[];
   segments: ListedObject[];
   nextSegment: number;
+  /** v 2 (KTD6): the embedder of the stored vectors and the chunk-id ranges that may lack one of its vectors. */
+  vec?: { embedder: string; todo: IdRanges };
 }
 
 /** The index could not be used (missing, does not open, does not match the rows): rebuild from rows. */
@@ -137,9 +171,17 @@ function eachTerm(b: Buffer, fn: (term: Buffer, posAt: number, nPos: number) => 
   if (o !== b.length) throw new IndexStale('vector does not parse');
 }
 
-function encodeLayer(h: LayerHeader, chunks: readonly ChunkEntry[]): Buffer {
-  const header = Buffer.from(JSON.stringify({ ...h, nChunks: chunks.length }), 'utf8');
-  const parts: Buffer[] = [LAYER_MAGIC, Buffer.alloc(4), header];
+/** The vectors a layer carries: whose, and which (empty: no section). */
+interface VecSection { embedder: string; entries: readonly VectorEntry[] }
+
+/** Bytes of one vector record: f64 chunk id, the digest, f32 scale, `dims` int8 values. */
+const vectorRecordBytes = (dims: number) => 8 + VECTOR_DIGEST_BYTES + 4 + dims;
+
+/** A v 2 layer: magic, u32 header length, JSON header, the chunk records, then the vector records (KTD6). */
+function encodeLayer(h: LayerHeader, chunks: readonly ChunkEntry[], vec: VecSection | null): Buffer {
+  const meta: VecMeta | null = vec && vec.entries.length > 0 ? { embedder: vec.embedder, dims: LOCAL_EMBED_DIMS, n: vec.entries.length } : null;
+  const header = Buffer.from(JSON.stringify({ ...h, v: 2, nChunks: chunks.length, vec: meta }), 'utf8');
+  const parts: Buffer[] = [LAYER_MAGIC_V2, Buffer.alloc(4), header];
   parts[1]!.writeUInt32LE(header.length);
   for (const c of chunks) {
     const b = Buffer.alloc(20);
@@ -148,24 +190,68 @@ function encodeLayer(h: LayerHeader, chunks: readonly ChunkEntry[]): Buffer {
     b.writeUInt32LE(c.vec.length, 16);
     parts.push(b, c.vec);
   }
-  return Buffer.concat(parts);
+  // One buffer for the whole vector section, zero-filled once it has been copied into the layer.
+  const vb = meta ? Buffer.alloc(meta.n * vectorRecordBytes(meta.dims)) : null;
+  if (vb && meta) {
+    vec!.entries.forEach((e, i) => {
+      if (e.digest.length !== VECTOR_DIGEST_BYTES || e.q.length !== meta.dims) throw new IndexStale('a vector has the wrong shape');
+      const o = i * vectorRecordBytes(meta.dims);
+      vb.writeDoubleLE(e.id, o);
+      e.digest.copy(vb, o + 8);
+      vb.writeFloatLE(e.scale, o + 8 + VECTOR_DIGEST_BYTES);
+      vb.set(new Uint8Array(e.q.buffer, e.q.byteOffset, e.q.length), o + 8 + VECTOR_DIGEST_BYTES + 4);
+    });
+    parts.push(vb);
+  }
+  try {
+    return Buffer.concat(parts);
+  } finally {
+    vb?.fill(0);
+  }
 }
 
-function decodeLayer(b: Buffer): { h: LayerHeader; chunks: ChunkEntry[] } {
-  if (b.length < 8 || !b.subarray(0, 4).equals(LAYER_MAGIC)) throw new IndexStale('not an index layer');
+/** A v 1 ('B1L1') or v 2 ('B1L2') layer; the whole buffer must parse. The entries point into `b`. */
+function decodeLayer(b: Buffer): Layer {
+  if (b.length < 8) throw new IndexStale('not an index layer');
+  const magic = b.subarray(0, 4);
+  const v = magic.equals(LAYER_MAGIC_V2) ? 2 : magic.equals(LAYER_MAGIC_V1) ? 1 : 0;
+  if (v === 0) throw new IndexStale('not an index layer');
   const hl = b.readUInt32LE(4);
-  const h = JSON.parse(b.subarray(8, 8 + hl).toString('utf8')) as LayerHeader;
+  if (8 + hl > b.length) throw new IndexStale('layer does not parse');
+  let h: LayerHeader;
+  try {
+    h = JSON.parse(b.subarray(8, 8 + hl).toString('utf8')) as LayerHeader;
+  } catch {
+    throw new IndexStale('layer does not parse');
+  }
+  if (h.v !== v || (v === 1 && h.vec != null)) throw new IndexStale('layer version does not match its magic');
   const chunks: ChunkEntry[] = [];
   let o = 8 + hl;
   for (let i = 0; i < h.nChunks; i++) {
+    if (o + 20 > b.length) throw new IndexStale('layer does not parse');
     const id = b.readDoubleLE(o);
     const noteId = b.readDoubleLE(o + 8);
     const len = b.readUInt32LE(o + 16);
+    if (o + 20 + len > b.length) throw new IndexStale('layer does not parse');
     chunks.push({ id, noteId, vec: b.subarray(o + 20, o + 20 + len) });
     o += 20 + len;
   }
+  const vectors: VectorEntry[] = [];
+  const meta = h.vec ?? null;
+  if (meta) {
+    if (typeof meta.embedder !== 'string' || !Number.isInteger(meta.dims) || meta.dims < 1 || meta.dims > 4096 || !Number.isInteger(meta.n) || meta.n < 0
+      || o + meta.n * vectorRecordBytes(meta.dims) > b.length) throw new IndexStale('layer does not parse');
+    for (let i = 0; i < meta.n; i++) {
+      const id = b.readDoubleLE(o);
+      const digest = b.subarray(o + 8, o + 8 + VECTOR_DIGEST_BYTES);
+      const scale = b.readFloatLE(o + 8 + VECTOR_DIGEST_BYTES);
+      const at = o + 8 + VECTOR_DIGEST_BYTES + 4;
+      vectors.push({ id, digest, scale, q: new Int8Array(b.buffer, b.byteOffset + at, meta.dims) });
+      o += vectorRecordBytes(meta.dims);
+    }
+  }
   if (o !== b.length) throw new IndexStale('layer does not parse');
-  return { h, chunks };
+  return { h, chunks, vectors, vecEmbedder: meta ? meta.embedder : null, plain: b };
 }
 
 // ---------------------------------------------------------------------------
@@ -177,14 +263,61 @@ export class Merged {
   readonly facts = new Map<number, FactEntry>();
   readonly decisions = new Map<number, DecisionEntry>();
   readonly links = new Map<number, LinkEntry>();
+  /** KTD7: meaning vectors of `embedder` by chunk id, apart from the chunks (a vector never creates a chunk). */
+  readonly vectors = new Map<number, VectorEntry>();
+  /** Opened layer buffers the entries point into (zero-filled by wipe). */
+  readonly #plains: Buffer[] = [];
 
-  apply(h: Pick<LayerHeader, 'notes' | 'facts' | 'decisions' | 'links' | 'tomb'>, chunks: readonly ChunkEntry[]): void {
-    for (const t of h.tomb.chunks) this.chunks.delete(t.id);
+  /** Whose vectors this state keeps; null keeps none (meaning search off on this path). */
+  readonly embedder: string | null;
+
+  constructor(embedder: string | null = null) {
+    this.embedder = embedder;
+  }
+
+  apply(
+    h: Pick<LayerHeader, 'notes' | 'facts' | 'decisions' | 'links' | 'tomb'>, chunks: readonly ChunkEntry[],
+    vectors: readonly VectorEntry[] = [], vecEmbedder: string | null = null,
+  ): void {
+    for (const t of h.tomb.chunks) {
+      this.chunks.delete(t.id);
+      this.vectors.delete(t.id);
+    }
     for (const n of h.notes) this.notes.set(n.id, n);
     for (const c of chunks) this.chunks.set(c.id, c);
     for (const f of h.facts) this.facts.set(f.id, f);
     for (const d of h.decisions) this.decisions.set(d.id, d);
     for (const l of h.links) this.links.set(l.id, l);
+    // A vector of another embedder (a model change) is never kept, so it is never compared with this one's.
+    if (this.embedder !== null && vecEmbedder === this.embedder) for (const v of vectors) this.vectors.set(v.id, v);
+  }
+
+  /** Merge one opened layer and keep its buffer for wipe(). */
+  applyLayer(l: Layer): void {
+    this.track(l.plain);
+    this.apply(l.h, l.chunks, l.vectors, l.vecEmbedder);
+  }
+
+  /** Keep an opened buffer whose entries this state may point to, for wipe(). */
+  track(plain: Buffer): void {
+    this.#plains.push(plain);
+  }
+
+  /** The vector of a LIVE chunk (an orphan vector, whose chunk is gone, is never packed or persisted). */
+  liveVector(id: number): VectorEntry | undefined {
+    return this.chunks.has(id) ? this.vectors.get(id) : undefined;
+  }
+
+  /** Zero-fill what this state holds from opened rows and layers (lexemes, vectors, digests). Best effort; the
+   * state must not be used afterwards. */
+  wipe(): void {
+    for (const b of this.#plains) b.fill(0);
+    this.#plains.length = 0;
+    for (const c of this.chunks.values()) c.vec.fill(0);
+    for (const v of this.vectors.values()) {
+      v.q.fill(0);
+      v.digest.fill(0);
+    }
   }
 
   coverage(): Coverage {
@@ -242,8 +375,16 @@ async function batched(db: Db, sel: Sel, sql: (w: string) => string, each: (r: R
   }
 }
 
-/** Read the selected rows of both shapes (SELECT only), open them with `key` and add them to `m`. */
-export async function entriesFromRows(db: Db, key: WorkspaceKey, sel: Partial<Record<IndexTable, Sel>>, m: Merged = new Merged()): Promise<Merged> {
+/** The opened fields of one chunk that its passage input needs besides the note title (KTD9 step 1; transient). */
+export interface PassageFields { noteId: number; headingPath: string | null; text: string }
+
+/**
+ * Read the selected rows of both shapes (SELECT only), open them with `key` and add them to `m`. With `passages`,
+ * also collect each opened chunk's passage fields (the same opened row: one rule for lexemes and vectors).
+ */
+export async function entriesFromRows(
+  db: Db, key: WorkspaceKey, sel: Partial<Record<IndexTable, Sel>>, m: Merged = new Merged(), passages?: Map<number, PassageFields>,
+): Promise<Merged> {
   const both = (cols: readonly string[]) => [...cols, ...cols.map((c) => `${c}_ct`)].join(', ');
   if (sel.notes) {
     const cols = ['title', 'vault_path', 'source_uri', 'frontmatter'];
@@ -259,6 +400,7 @@ export async function entriesFromRows(db: Db, key: WorkspaceKey, sel: Partial<Re
       // Exactly the tsv expression of migrations/0001_core.sql:242-243 (coalesce(heading_path,'') || ' ' || text).
       const vec = encodeVector(toTsvector(`${str(o['heading_path']) ?? ''} ${String(o['text'])}`));
       m.chunks.set(num(r['id']), { id: num(r['id']), noteId: num(r['note_id']), vec });
+      passages?.set(num(r['id']), { noteId: num(r['note_id']), headingPath: str(o['heading_path']), text: String(o['text']) });
     });
   }
   if (sel.facts) {
@@ -291,9 +433,125 @@ export async function entriesFromRows(db: Db, key: WorkspaceKey, sel: Partial<Re
   return m;
 }
 
-/** Every row of the five tables (both shapes), opened: the full index. */
-export function buildFromRows(db: Db, key: WorkspaceKey): Promise<Merged> {
-  return entriesFromRows(db, key, { notes: 'all', chunks: 'all', facts: 'all', decisions: 'all', decision_links: 'all' });
+/** Every row of the five tables (both shapes), opened: the full index (vectors: see carryVectors). */
+export function buildFromRows(db: Db, key: WorkspaceKey, embedder: string | null = null, passages?: Map<number, PassageFields>): Promise<Merged> {
+  return entriesFromRows(db, key, { notes: 'all', chunks: 'all', facts: 'all', decisions: 'all', decision_links: 'all' }, new Merged(embedder), passages);
+}
+
+// ---------------------------------------------------------------------------
+// Passages and vectors (KTD5-KTD9)
+
+/** A chunk's passage: its embed input (passageInput, the one rule) and that input's digest. Transient. */
+export interface Passage { id: number; noteId: number; input: string; digest: Buffer }
+
+/** The passages of `ids` from collected fields and the notes' titles in `m` (a chunk whose note is absent is skipped). */
+export function passagesOf(m: Merged, fields: ReadonlyMap<number, PassageFields>, ids: Iterable<number>): Passage[] {
+  const out: Passage[] = [];
+  for (const id of ids) {
+    const f = fields.get(id);
+    const n = f ? m.notes.get(f.noteId) : undefined;
+    if (!f || !n) continue;
+    const input = passageInput(n.title, f.headingPath, f.text);
+    out.push({ id, noteId: f.noteId, input, digest: passageDigest(input) });
+  }
+  return out;
+}
+
+/** Sort and merge (overlapping or adjacent) inclusive id ranges. */
+export function rangesNormalize(r: Iterable<readonly [number, number]>): IdRanges {
+  const sorted = [...r].filter(([lo, hi]) => lo <= hi).map(([lo, hi]) => [lo, hi] as [number, number]).sort((a, b) => a[0] - b[0]);
+  const out: IdRanges = [];
+  for (const [lo, hi] of sorted) {
+    const last = out[out.length - 1];
+    if (last && lo <= last[1] + 1) last[1] = Math.max(last[1], hi);
+    else out.push([lo, hi]);
+  }
+  return out;
+}
+
+/** r plus single ids. */
+export function rangesAdd(r: IdRanges, ids: Iterable<number>): IdRanges {
+  return rangesNormalize([...r, ...[...ids].map((id) => [id, id] as [number, number])]);
+}
+
+/** r minus the spans of `cut`. */
+export function rangesSubtract(r: IdRanges, cut: Iterable<readonly [number, number]>): IdRanges {
+  let out = rangesNormalize(r);
+  for (const [clo, chi] of rangesNormalize(cut)) {
+    const next: IdRanges = [];
+    for (const [lo, hi] of out) {
+      if (hi < clo || lo > chi) next.push([lo, hi]);
+      else {
+        if (lo < clo) next.push([lo, clo - 1]);
+        if (hi > chi) next.push([chi + 1, hi]);
+      }
+    }
+    out = next;
+  }
+  return out;
+}
+
+/** The exact todo of a full state: runs of live chunks (ascending ids) without a vector, as ranges. */
+export function exactTodo(m: Merged): IdRanges {
+  const out: IdRanges = [];
+  let start = -1;
+  let last = -1;
+  for (const id of [...m.chunks.keys()].sort((a, b) => a - b)) {
+    if (m.vectors.has(id)) {
+      if (start >= 0) out.push([start, last]);
+      start = -1;
+      continue;
+    }
+    if (start < 0) start = id;
+    last = id;
+  }
+  if (start >= 0) out.push([start, last]);
+  return out;
+}
+
+/** The manifest's todo for `embedder`: its own list, or every chunk id when it holds another embedder (or v 1). */
+export function todoOf(m: Manifest, embedder: string): IdRanges {
+  if (m.vec && m.vec.embedder === embedder) return rangesNormalize(m.vec.todo);
+  return m.coverage.chunks.max > 0 ? [[1, m.coverage.chunks.max]] : [];
+}
+
+const digestKey = (id: number, d: Buffer) => `${id}:${d.toString('hex')}`;
+
+/**
+ * KTD7 carry-over: every vector of `embedder` in any object of key.keyVersion that still opens under the key, by
+ * (chunk id, digest). An object that does not open or parse is skipped. Generations are not checked: a vector is
+ * used only when its digest equals the digest of the passage rebuilt from the current row (carryVectors).
+ */
+async function carryCandidates(db: Db, key: WorkspaceKey, embedder: string, keep: Merged): Promise<Map<string, VectorEntry>> {
+  const out = new Map<string, VectorEntry>();
+  const rows = (await db.query<{ kind: 'base' | 'segment'; shard_no: number; blob_ct: Uint8Array }>(
+    `SELECT kind, shard_no, blob_ct FROM zeusi.${B1_INDEX_TABLE} WHERE key_version = $1 AND kind IN ('base', 'segment') ORDER BY kind, shard_no`,
+    [key.keyVersion])).rows;
+  for (const r of rows) {
+    let l: Layer;
+    try {
+      l = decodeLayer(key.openIndex({ kind: r.kind, no: r.shard_no }, r.blob_ct));
+    } catch {
+      continue;
+    }
+    keep.track(l.plain);
+    if (l.vecEmbedder !== embedder || l.h.kind !== r.kind || l.h.no !== r.shard_no || l.h.keyVersion !== key.keyVersion) continue;
+    for (const v of l.vectors) out.set(digestKey(v.id, v.digest), v);
+  }
+  return out;
+}
+
+/** Set m.vectors from the candidates whose digest equals the rebuilt passage's (KTD7). Returns how many. */
+function carryVectors(m: Merged, passages: readonly Passage[], cands: ReadonlyMap<string, VectorEntry>): number {
+  let n = 0;
+  for (const p of passages) {
+    const v = cands.get(digestKey(p.id, p.digest));
+    if (v) {
+      m.vectors.set(p.id, v);
+      n++;
+    }
+  }
+  return n;
 }
 
 /**
@@ -320,8 +578,8 @@ export async function hasIndexTable(db: Db): Promise<boolean> {
   return (await db.query<{ ok: boolean }>(`SELECT to_regclass('zeusi.${B1_INDEX_TABLE}') IS NOT NULL AS ok`)).rows[0]?.ok === true;
 }
 
-function sealLayer(key: WorkspaceKey, h: LayerHeader, chunks: readonly ChunkEntry[]): { blob: Buffer; bytes: number } {
-  const plain = encodeLayer(h, chunks);
+function sealLayer(key: WorkspaceKey, h: LayerHeader, chunks: readonly ChunkEntry[], vec: VecSection | null): { blob: Buffer; bytes: number } {
+  const plain = encodeLayer(h, chunks, vec);
   try {
     return { blob: key.sealIndex({ kind: h.kind, no: h.no }, plain), bytes: plain.length };
   } finally {
@@ -329,18 +587,33 @@ function sealLayer(key: WorkspaceKey, h: LayerHeader, chunks: readonly ChunkEntr
   }
 }
 
-function openLayer(key: WorkspaceKey, obj: { kind: 'base' | 'segment'; no: number }, blob: Uint8Array, expect: ListedObject): { h: LayerHeader; chunks: ChunkEntry[] } {
+function openLayer(key: WorkspaceKey, obj: { kind: 'base' | 'segment'; no: number }, blob: Uint8Array, expect: ListedObject): Layer {
   let plain: Buffer;
   try {
     plain = key.openIndex(obj, blob);
   } catch {
     throw new IndexStale('an index object does not open');
   }
-  const l = decodeLayer(plain);
-  if (l.h.v !== 1 || l.h.kind !== obj.kind || l.h.no !== obj.no || l.h.generation !== expect.generation || l.h.keyVersion !== key.keyVersion) {
+  let l: Layer;
+  try {
+    l = decodeLayer(plain);
+  } catch (e) {
+    plain.fill(0);
+    throw e;
+  }
+  if (l.h.kind !== obj.kind || l.h.no !== obj.no || l.h.generation !== expect.generation || l.h.keyVersion !== key.keyVersion) {
+    plain.fill(0);
     throw new IndexStale('an index object does not match its manifest');
   }
   return l;
+}
+
+/** A manifest's vec field: absent (v 1), or { embedder, todo } with well-formed ranges. */
+function vecOk(m: Manifest): boolean {
+  if (m.v === 1) return m.vec === undefined;
+  const v = m.vec;
+  return typeof v === 'object' && v !== null && typeof v.embedder === 'string' && Array.isArray(v.todo)
+    && v.todo.every((r) => Array.isArray(r) && r.length === 2 && Number.isSafeInteger(r[0]) && Number.isSafeInteger(r[1]) && r[0] <= r[1]);
 }
 
 /** The manifest of `key`'s key_version, opened and checked against its row, or null when there is none. */
@@ -351,45 +624,60 @@ export async function readManifest(db: Db, key: WorkspaceKey): Promise<{ manifes
   const gen = Number(r.generation);
   try {
     const m = JSON.parse(key.openIndex({ kind: 'manifest' }, r.blob_ct).toString('utf8')) as Manifest;
-    if (m.v !== 1 || m.kind !== 'manifest' || m.generation !== gen || m.keyVersion !== key.keyVersion) return { manifest: null, rowGeneration: gen };
+    if ((m.v !== 1 && m.v !== 2) || !vecOk(m) || m.kind !== 'manifest' || m.generation !== gen || m.keyVersion !== key.keyVersion) return { manifest: null, rowGeneration: gen };
     return { manifest: m, rowGeneration: gen };
   } catch {
     return { manifest: null, rowGeneration: gen };
   }
 }
 
-/** Open every object the manifest lists and merge them (base shards, then segments in order). Throws IndexStale. */
-export async function loadMerged(db: Db, key: WorkspaceKey, m: Manifest): Promise<Merged> {
+/**
+ * Open every object the manifest lists and merge them (base shards, then segments in order), keeping the vectors of
+ * `embedder` (null: none). Throws IndexStale (after zero-filling what it opened).
+ */
+export async function loadMerged(db: Db, key: WorkspaceKey, m: Manifest, embedder: string | null = null): Promise<Merged> {
   const rows = (await db.query<{ kind: 'base' | 'segment'; shard_no: number; generation: string; blob_ct: Uint8Array }>(
     `SELECT kind, shard_no, generation::text AS generation, blob_ct FROM zeusi.${B1_INDEX_TABLE} WHERE key_version = $1 AND kind IN ('base', 'segment')`,
     [key.keyVersion])).rows;
   const byKey = new Map(rows.map((r) => [`${r.kind}:${r.shard_no}`, r]));
-  const merged = new Merged();
+  const merged = new Merged(embedder);
   const one = (kind: 'base' | 'segment', o: ListedObject) => {
     const r = byKey.get(`${kind}:${o.no}`);
     if (!r || Number(r.generation) !== o.generation) throw new IndexStale('a listed index object is missing');
-    const l = openLayer(key, { kind, no: o.no }, r.blob_ct, o);
-    merged.apply(l.h, l.chunks);
+    merged.applyLayer(openLayer(key, { kind, no: o.no }, r.blob_ct, o));
   };
-  for (const o of m.base) one('base', o);
-  for (const o of [...m.segments].sort((a, b) => a.no - b.no)) one('segment', o);
-  if (!sameCoverage(merged.coverage(), m.coverage)) throw new IndexStale('the index does not match its manifest');
+  try {
+    for (const o of m.base) one('base', o);
+    for (const o of [...m.segments].sort((a, b) => a.no - b.no)) one('segment', o);
+    if (!sameCoverage(merged.coverage(), m.coverage)) throw new IndexStale('the index does not match its manifest');
+  } catch (e) {
+    merged.wipe();
+    throw e;
+  }
   return merged;
 }
 
-/** The base-shard layers of a merged state, restricted to `only` (undefined: every shard). */
-function baseLayers(m: Merged, generation: number, keyVersion: number, only?: ReadonlySet<number>): Array<{ h: LayerHeader; chunks: ChunkEntry[] }> {
-  const shards = new Map<number, { h: LayerHeader; chunks: ChunkEntry[] }>();
+/** One base shard to write: its header, chunks and the vectors of those chunks. */
+interface BaseShard { h: LayerHeader; chunks: ChunkEntry[]; vectors: VectorEntry[] }
+
+/** The base-shard layers of a merged state, restricted to `only` (undefined: every shard). Live vectors only. */
+function baseLayers(m: Merged, generation: number, keyVersion: number, only?: ReadonlySet<number>): BaseShard[] {
+  const shards = new Map<number, BaseShard>();
   const at = (no: number) => {
     let s = shards.get(no);
     if (!s) {
-      s = { h: { v: 1, kind: 'base', no, generation, keyVersion, notes: [], facts: [], decisions: [], links: [], tomb: { chunks: [] }, nChunks: 0 }, chunks: [] };
+      s = { h: { v: 2, kind: 'base', no, generation, keyVersion, notes: [], facts: [], decisions: [], links: [], tomb: { chunks: [] }, nChunks: 0 }, chunks: [], vectors: [] };
       shards.set(no, s);
     }
     return s;
   };
   for (const n of m.notes.values()) at(noteShard(n.id)).h.notes.push(n);
-  for (const c of m.chunks.values()) at(noteShard(c.noteId)).chunks.push(c);
+  for (const c of m.chunks.values()) {
+    const s = at(noteShard(c.noteId));
+    s.chunks.push(c);
+    const v = m.liveVector(c.id);
+    if (v) s.vectors.push(v);
+  }
   for (const f of m.facts.values()) at(recordShard('facts', f.id)).h.facts.push(f);
   for (const d of m.decisions.values()) at(recordShard('decisions', d.id)).h.decisions.push(d);
   for (const l of m.links.values()) at(recordShard('decision_links', l.id)).h.links.push(l);
@@ -413,17 +701,29 @@ function sealManifest(key: WorkspaceKey, m: Manifest): Buffer {
   }
 }
 
-/** Replace the whole index of key.keyVersion with `merged` as base shards (a build, or a repair). */
+/** The vector section of `vectors` under `m`'s embedder (null when it keeps none or there are none). */
+function vecSection(embedder: string | null, vectors: readonly VectorEntry[]): VecSection | null {
+  return embedder !== null && vectors.length > 0 ? { embedder, entries: vectors } : null;
+}
+
+/**
+ * Replace the whole index of key.keyVersion with `merged` as base shards (a build, or a repair). The manifest is
+ * v 2 with the embedder of merged's vectors (LOCAL_EMBED_ID when it keeps none) and its exact todo.
+ */
 export async function persistFull(db: Db, key: WorkspaceKey, merged: Merged, generation: number): Promise<Manifest> {
   const kv = key.keyVersion;
   await db.query(`DELETE FROM zeusi.${B1_INDEX_TABLE} WHERE key_version = $1`, [kv]);
   const base: ListedObject[] = [];
   for (const l of baseLayers(merged, generation, kv)) {
-    const s = sealLayer(key, l.h, l.chunks);
+    const s = sealLayer(key, l.h, l.chunks, vecSection(merged.embedder, l.vectors));
     await putObject(db, kv, 'base', l.h.no, generation, s.blob);
     base.push({ no: l.h.no, generation, bytes: s.bytes });
   }
-  const m: Manifest = { v: 1, kind: 'manifest', generation, keyVersion: kv, coverage: merged.coverage(), base, segments: [], nextSegment: 0 };
+  const coverage = merged.coverage();
+  const todo: IdRanges = merged.embedder !== null ? exactTodo(merged) : coverage.chunks.max > 0 ? [[1, coverage.chunks.max]] : [];
+  const m: Manifest = {
+    v: 2, kind: 'manifest', generation, keyVersion: kv, coverage, base, segments: [], nextSegment: 0, vec: { embedder: merged.embedder ?? LOCAL_EMBED_ID, todo },
+  };
   await putObject(db, kv, 'manifest', 0, generation, sealManifest(key, m));
   return m;
 }
@@ -444,14 +744,38 @@ interface Pending {
 const emptyPending = (): Pending => ({ notes: new Set(), chunks: new Set(), tomb: new Map(), facts: new Set(), decisions: new Set(), links: new Set(), unknown: false });
 
 /** Observable counts for tests and the PR's figures (never ids or values). */
-export interface HookStats { segments: number; rebuilds: number; compactions: number; skippedNoTable: number }
+export interface HookStats {
+  segments: number;
+  rebuilds: number;
+  compactions: number;
+  skippedNoTable: number;
+  /** Passages of the transaction embedded / reused by digest / backfilled (older passages) / left without a vector. */
+  vectorsEmbedded: number;
+  vectorsReused: number;
+  vectorsBackfilled: number;
+  vectorsMissed: number;
+  /** Embedding time charged to the write (ms). */
+  embedMs: number;
+}
+export const emptyHookStats = (): HookStats => ({
+  segments: 0, rebuilds: 0, compactions: 0, skippedNoTable: 0, vectorsEmbedded: 0, vectorsReused: 0, vectorsBackfilled: 0, vectorsMissed: 0, embedMs: 0,
+});
+
+/** The meaning side of the write hook (KTD9, KTD10): the process embedder and, for tests, other bounds. */
+export interface HookEmbed { embedder: LocalEmbedder; bounds?: Partial<LocalEmbedBounds> }
+
+/** One write call's embedding state: the embedder, its id, the bounds and the call budget left. */
+interface EmbedCtx { embedder: LocalEmbedder | null; id: string; bounds: LocalEmbedBounds; callLeftMs: number }
 
 /**
  * The real IndexHook of the sealed write route, bound to that route's session key (an IndexHookFactory for
- * src/workspace-write.ts). Stages ids during the transaction; writes at beforeCommit (lock held).
+ * src/workspace-write.ts). Stages ids during the transaction; writes at beforeCommit (lock held). With `embed`, it
+ * also embeds within one budget per hook instance (= per write call); without, it persists no new vector.
  */
-export function b1IndexHook(key: WorkspaceKey, stats?: HookStats): IndexHook {
+export function b1IndexHook(key: WorkspaceKey, stats?: HookStats, embed?: HookEmbed): IndexHook {
   let p = emptyPending();
+  const bounds = { ...LOCAL_EMBED_BOUNDS, ...(embed?.bounds ?? {}) };
+  const ctx: EmbedCtx = { embedder: embed?.embedder ?? null, id: embed?.embedder.id ?? LOCAL_EMBED_ID, bounds, callLeftMs: bounds.callBudgetMs };
   return {
     onNoteWritten: async (_tx, n) => {
       p.notes.add(n.noteId);
@@ -479,7 +803,7 @@ export function b1IndexHook(key: WorkspaceKey, stats?: HookStats): IndexHook {
         if (stats) stats.skippedNoTable++;
         return;
       }
-      await persistSegment(tx, key, staged, stats);
+      await persistSegment(tx, key, staged, ctx, stats);
     },
   };
 }
@@ -507,70 +831,301 @@ function expectedCoverage(before: Coverage, p: Pending): Coverage {
   return out;
 }
 
-async function persistSegment(tx: Db, key: WorkspaceKey, p: Pending, stats?: HookStats): Promise<void> {
+/** The time one sealed transaction may spend embedding (KTD10): its own budget, capped by the call's. */
+class TxBudget {
+  #left: number;
+  readonly #ctx: EmbedCtx;
+  constructor(ctx: EmbedCtx) {
+    this.#ctx = ctx;
+    this.#left = ctx.bounds.txBudgetMs;
+  }
+  left(): number {
+    return Math.max(0, Math.min(this.#left, this.#ctx.callLeftMs));
+  }
+  charge(ms: number): void {
+    this.#left -= ms;
+    this.#ctx.callLeftMs -= ms;
+  }
+}
+
+/**
+ * Embed `ps` within the budget. A miss (switch off, model unavailable or failing, budget or process cap) is a
+ * count and an id, never a throw (R12).
+ */
+async function embedAll(ctx: EmbedCtx, ps: readonly Passage[], budget: TxBudget, stats?: HookStats): Promise<{ vectors: VectorEntry[]; missed: number[] }> {
+  if (ps.length === 0) return { vectors: [], missed: [] };
+  if (!ctx.embedder || ctx.embedder.state() !== 'on' || budget.left() <= 0) return { vectors: [], missed: ps.map((x) => x.id) };
+  let r: Awaited<ReturnType<LocalEmbedder['embedPassages']>>;
+  try {
+    r = await ctx.embedder.embedPassages(ps.map((x) => x.input), budget.left());
+  } catch {
+    return { vectors: [], missed: ps.map((x) => x.id) };
+  }
+  budget.charge(r.ms);
+  if (stats) stats.embedMs += r.ms;
+  const vectors: VectorEntry[] = [];
+  const missed: number[] = [];
+  ps.forEach((x, i) => {
+    const v = r.vectors[i];
+    if (v && typeof v !== 'string' && v.q.length === LOCAL_EMBED_DIMS && Number.isFinite(v.scale)) vectors.push({ id: x.id, digest: x.digest, scale: v.scale, q: v.q });
+    else missed.push(x.id);
+  });
+  return { vectors, missed };
+}
+
+/**
+ * KTD9 step 2: vectors of `embedder` for the chunks this transaction tombstoned, by digest, read only from those
+ * chunks' base shards and the listed segments. An object that does not open is skipped (no reuse, no failure).
+ */
+async function reusable(tx: Db, key: WorkspaceKey, m: Manifest, tomb: ReadonlyMap<number, number>, embedder: string, keep: Merged): Promise<Map<string, VectorEntry>> {
+  const out = new Map<string, VectorEntry>();
+  if (tomb.size === 0 || m.vec?.embedder !== embedder) return out;
+  const shards = [...new Set([...tomb.values()].map(noteShard))];
+  const rows = (await tx.query<{ kind: 'base' | 'segment'; shard_no: number; generation: string; blob_ct: Uint8Array }>(
+    `SELECT kind, shard_no, generation::text AS generation, blob_ct FROM zeusi.${B1_INDEX_TABLE}
+     WHERE key_version = $1 AND ((kind = 'base' AND shard_no = ANY($2::int[])) OR kind = 'segment')`, [key.keyVersion, shards])).rows;
+  const listed = (r: { kind: 'base' | 'segment'; shard_no: number }) => (r.kind === 'base' ? m.base : m.segments).find((o) => o.no === r.shard_no);
+  for (const r of rows.sort((a, b) => (a.kind === b.kind ? a.shard_no - b.shard_no : a.kind === 'base' ? -1 : 1))) {
+    const o = listed(r);
+    if (!o || Number(r.generation) !== o.generation) continue;
+    let l: Layer;
+    try {
+      l = openLayer(key, { kind: r.kind, no: r.shard_no }, r.blob_ct, o);
+    } catch {
+      continue;
+    }
+    keep.track(l.plain);
+    if (l.vecEmbedder !== embedder) continue;
+    for (const v of l.vectors) if (tomb.has(v.id)) out.set(v.digest.toString('hex'), v);
+  }
+  return out;
+}
+
+/**
+ * Open `ids` of one table into `m` (chunks: also `fields`) as entriesFromRows does; when the batch fails, one row at a
+ * time, so one row that does not open does not stop the others (review r1 P2-1). What the failed batch had opened is
+ * dropped first (its lexeme buffers zero-filled). Returns the ids that did not open.
+ */
+async function openEach(
+  tx: Db, key: WorkspaceKey, table: 'chunks' | 'notes', ids: readonly number[], m: Merged, fields?: Map<number, PassageFields>,
+): Promise<Set<number>> {
+  const sel = (x: number[]) => (table === 'chunks' ? { chunks: x } : { notes: x });
+  const failed = new Set<number>();
+  try {
+    await entriesFromRows(tx, key, sel([...ids]), m, fields);
+    return failed;
+  } catch {
+    for (const id of ids) {
+      if (table === 'chunks') {
+        m.chunks.get(id)?.vec.fill(0);
+        m.chunks.delete(id);
+        fields?.delete(id);
+      } else m.notes.delete(id);
+    }
+  }
+  for (const id of ids) {
+    try {
+      await entriesFromRows(tx, key, sel([id]), m, fields);
+    } catch {
+      failed.add(id);
+    }
+  }
+  return failed;
+}
+
+/**
+ * KTD9 step 4: up to bounds.backfillMax older passages from the top of `todo`, newest first (one SELECT of ids per
+ * range), opened with this transaction's key and embedded within what is left of the budget. Returns the vectors and
+ * the todo without the spans it covered, plus the ids it could not embed. A row that does not open (a changed
+ * ciphertext, a row of another key_version) is skipped and left out of the todo, so later writes do not open it again;
+ * a full rebuild from rows (rebuildIndex, also after a rotation) queues every passage without a vector again.
+ */
+async function backfill(tx: Db, key: WorkspaceKey, todo: IdRanges, ctx: EmbedCtx, budget: TxBudget, skip: ReadonlySet<number>, stats?: HookStats): Promise<{ vectors: VectorEntry[]; todo: IdRanges }> {
+  const want = ctx.bounds.backfillMax;
+  const cand: number[] = [];
+  const covered: IdRanges = [];
+  for (let i = todo.length - 1; i >= 0 && cand.length < want; i--) {
+    const [lo, hi] = todo[i]!;
+    const need = want - cand.length;
+    // ORDER BY the column (c.id), not the text alias: newest first by number.
+    const ids = (await tx.query<{ id: string }>(
+      `SELECT c.id::text AS id FROM zeusi.chunks c WHERE c.id BETWEEN $1 AND $2 ORDER BY c.id DESC LIMIT $3`, [lo, hi, need])).rows.map((r) => Number(r.id));
+    for (const id of ids) if (!skip.has(id)) cand.push(id);
+    covered.push(ids.length < need ? [lo, hi] : [ids[ids.length - 1]!, hi]);
+  }
+  if (cand.length === 0) return { vectors: [], todo: rangesSubtract(todo, covered) };
+  const fields = new Map<number, PassageFields>();
+  const m = new Merged(null);
+  try {
+    // Backfill is optional, the user's write is not: a row that does not open is skipped, the others are embedded.
+    const unopened = await openEach(tx, key, 'chunks', cand, m, fields);
+    const notesUnopened = await openEach(tx, key, 'notes', [...new Set([...fields.values()].map((f) => f.noteId))], m);
+    for (const [id, f] of fields) if (notesUnopened.has(f.noteId)) unopened.add(id);
+    const ps = passagesOf(m, fields, cand.filter((id) => !unopened.has(id)));
+    const r = await embedAll(ctx, ps, budget, stats);
+    const got = new Set(r.vectors.map((v) => v.id));
+    if (stats) stats.vectorsBackfilled += r.vectors.length;
+    // Every covered id without a new vector stays to do (a miss, a cut), except a row that did not open.
+    return { vectors: r.vectors, todo: rangesAdd(rangesSubtract(todo, covered), cand.filter((id) => !got.has(id) && !unopened.has(id))) };
+  } finally {
+    m.wipe();
+  }
+}
+
+/** KTD9: embed the transaction's own passages (reusing unchanged ones), then backfill older ones. */
+async function vectorsForSegment(
+  tx: Db, key: WorkspaceKey, manifest: Manifest, p: Pending, delta: Merged, fields: ReadonlyMap<number, PassageFields>, ctx: EmbedCtx, stats?: HookStats,
+): Promise<{ vectors: VectorEntry[]; todo: IdRanges }> {
+  const own = passagesOf(delta, fields, delta.chunks.keys());
+  const budget = new TxBudget(ctx);
+  const keep = new Merged(null);
+  try {
+    const reuse = await reusable(tx, key, manifest, p.tomb, ctx.id, keep);
+    const vectors: VectorEntry[] = [];
+    const rest: Passage[] = [];
+    for (const x of own) {
+      const v = reuse.get(x.digest.toString('hex'));
+      if (v) vectors.push({ id: x.id, digest: x.digest, scale: v.scale, q: Int8Array.from(v.q) });
+      else rest.push(x);
+    }
+    if (stats) stats.vectorsReused += vectors.length;
+    const e = await embedAll(ctx, rest, budget, stats);
+    vectors.push(...e.vectors);
+    if (stats) {
+      stats.vectorsEmbedded += e.vectors.length;
+      stats.vectorsMissed += e.missed.length + (delta.chunks.size - own.length);
+    }
+    const ownIds = new Set(delta.chunks.keys());
+    const done = new Set(vectors.map((v) => v.id));
+    const unembedded = [...ownIds].filter((id) => !done.has(id));
+    // Removed ids stay in todo: a range over deleted ids costs one empty SELECT, cutting it would fragment the list.
+    let todo = todoOf(manifest, ctx.id);
+    // Backfill only when this transaction's own passages all embedded (a failing model is not asked 256 more times).
+    if (unembedded.length === 0 && ctx.embedder?.state() === 'on' && budget.left() > 0) {
+      const b = await backfill(tx, key, todo, ctx, budget, ownIds, stats);
+      vectors.push(...b.vectors);
+      todo = b.todo;
+    }
+    return { vectors, todo: rangesAdd(todo, unembedded) };
+  } finally {
+    keep.wipe();
+  }
+}
+
+/**
+ * A full rebuild from rows (no manifest, an unknown removal, a coverage mismatch): carry stored vectors over by digest,
+ * embed what lacks one (this transaction's passages first, then the newest others, up to backfillMax) within the
+ * budget, persist with the exact todo.
+ */
+async function rebuildIndex(tx: Db, key: WorkspaceKey, p: Pending, ctx: EmbedCtx, generation: number, stats?: HookStats): Promise<void> {
+  const fields = new Map<number, PassageFields>();
+  const merged = await buildFromRows(tx, key, ctx.id, fields);
+  try {
+    const all = passagesOf(merged, fields, merged.chunks.keys());
+    carryVectors(merged, all, await carryCandidates(tx, key, ctx.id, merged));
+    const lacking = all.filter((x) => !merged.vectors.has(x.id));
+    const own = lacking.filter((x) => p.chunks.has(x.id));
+    const others = lacking.filter((x) => !p.chunks.has(x.id)).sort((a, b) => b.id - a.id).slice(0, ctx.bounds.backfillMax);
+    const budget = new TxBudget(ctx);
+    const e = await embedAll(ctx, own, budget, stats);
+    for (const v of e.vectors) merged.vectors.set(v.id, v);
+    if (stats) {
+      stats.vectorsEmbedded += e.vectors.length;
+      stats.vectorsMissed += e.missed.length;
+    }
+    if (e.missed.length === 0 && ctx.embedder?.state() === 'on' && budget.left() > 0) {
+      const b = await embedAll(ctx, others, budget, stats);
+      for (const v of b.vectors) merged.vectors.set(v.id, v);
+      if (stats) stats.vectorsBackfilled += b.vectors.length;
+    }
+    await persistFull(tx, key, merged, generation);
+    if (stats) stats.rebuilds++;
+  } finally {
+    merged.wipe();
+  }
+}
+
+async function persistSegment(tx: Db, key: WorkspaceKey, p: Pending, ctx: EmbedCtx, stats?: HookStats): Promise<void> {
   const kv = key.keyVersion;
   const { manifest, rowGeneration } = await readManifest(tx, key);
   const actual = (await dbCoverage(tx, kv)).coverage;
-  const rebuild = async () => {
-    const merged = await buildFromRows(tx, key);
-    await persistFull(tx, key, merged, rowGeneration + 1);
-    if (stats) stats.rebuilds++;
-  };
-  if (!manifest || p.unknown) return rebuild();
+  if (!manifest || p.unknown) return rebuildIndex(tx, key, p, ctx, rowGeneration + 1, stats);
   const expected = expectedCoverage(manifest.coverage, p);
   // max ids cannot shrink by a removal in `expected`; compare counts and sums, and max only when no chunk left.
   const covOk = INDEX_TABLES.every((t) => expected[t].n === actual[t].n && expected[t].sum === actual[t].sum
     && (t === 'chunks' && p.tomb.size > 0 ? true : expected[t].max === actual[t].max));
-  if (!covOk) return rebuild();
+  if (!covOk) return rebuildIndex(tx, key, p, ctx, rowGeneration + 1, stats);
+  const fields = new Map<number, PassageFields>();
   const delta = await entriesFromRows(tx, key, {
     notes: [...p.notes], chunks: [...p.chunks].filter((id) => !p.tomb.has(id)), facts: [...p.facts], decisions: [...p.decisions], decision_links: [...p.links],
-  });
-  const generation = manifest.generation + 1;
-  const no = manifest.nextSegment;
-  const h: LayerHeader = {
-    v: 1, kind: 'segment', no, generation, keyVersion: kv, notes: [...delta.notes.values()], facts: [...delta.facts.values()],
-    decisions: [...delta.decisions.values()], links: [...delta.links.values()], tomb: { chunks: [...p.tomb].map(([id, note]) => ({ id, note })) }, nChunks: 0,
-  };
-  const s = sealLayer(key, h, [...delta.chunks.values()]);
-  await putObject(tx, kv, 'segment', no, generation, s.blob);
-  const next: Manifest = { ...manifest, generation, coverage: actual, segments: [...manifest.segments, { no, generation, bytes: s.bytes }], nextSegment: no + 1 };
-  if (stats) stats.segments++;
-  if (next.segments.length > COMPACT_SEGMENTS || next.segments.reduce((a, x) => a + x.bytes, 0) > COMPACT_BYTES) {
-    await compact(tx, key, next);
-    if (stats) stats.compactions++;
-    return;
+  }, new Merged(ctx.id), fields);
+  try {
+    const vec = await vectorsForSegment(tx, key, manifest, p, delta, fields, ctx, stats);
+    const generation = manifest.generation + 1;
+    const no = manifest.nextSegment;
+    const h: LayerHeader = {
+      v: 2, kind: 'segment', no, generation, keyVersion: kv, notes: [...delta.notes.values()], facts: [...delta.facts.values()],
+      decisions: [...delta.decisions.values()], links: [...delta.links.values()], tomb: { chunks: [...p.tomb].map(([id, note]) => ({ id, note })) }, nChunks: 0,
+    };
+    const s = sealLayer(key, h, [...delta.chunks.values()], vecSection(ctx.id, vec.vectors));
+    for (const v of vec.vectors) v.q.fill(0);
+    await putObject(tx, kv, 'segment', no, generation, s.blob);
+    const next: Manifest = {
+      ...manifest, v: 2, generation, coverage: actual, segments: [...manifest.segments, { no, generation, bytes: s.bytes }], nextSegment: no + 1,
+      vec: { embedder: ctx.id, todo: vec.todo },
+    };
+    if (stats) stats.segments++;
+    if (next.segments.length > COMPACT_SEGMENTS || next.segments.reduce((a, x) => a + x.bytes, 0) > COMPACT_BYTES) {
+      await compact(tx, key, next, ctx.id);
+      if (stats) stats.compactions++;
+      return;
+    }
+    await putObject(tx, kv, 'manifest', 0, generation, sealManifest(key, next));
+  } finally {
+    delta.wipe();
   }
-  await putObject(tx, kv, 'manifest', 0, generation, sealManifest(key, next));
 }
 
-/** Merge every segment into the base shards it touches; rewrite only those; delete the segments. */
-async function compact(tx: Db, key: WorkspaceKey, m: Manifest): Promise<void> {
+/** Merge every segment into the base shards it touches (vector records touch their chunk's shard); rewrite only those. */
+async function compact(tx: Db, key: WorkspaceKey, m: Manifest, embedder: string): Promise<void> {
   const kv = key.keyVersion;
-  const merged = await loadMerged(tx, key, m);
-  const touched = new Set<number>();
-  const segRows = (await tx.query<{ shard_no: number; generation: string; blob_ct: Uint8Array }>(
-    `SELECT shard_no, generation::text AS generation, blob_ct FROM zeusi.${B1_INDEX_TABLE} WHERE key_version = $1 AND kind = 'segment'`, [kv])).rows;
-  for (const r of segRows) {
-    const listed = m.segments.find((s) => s.no === r.shard_no);
-    if (!listed) continue;
-    const l = openLayer(key, { kind: 'segment', no: r.shard_no }, r.blob_ct, listed);
-    for (const n of l.h.notes) touched.add(noteShard(n.id));
-    for (const c of l.chunks) touched.add(noteShard(c.noteId));
-    for (const t of l.h.tomb.chunks) touched.add(noteShard(t.note));
-    for (const f of l.h.facts) touched.add(recordShard('facts', f.id));
-    for (const d of l.h.decisions) touched.add(recordShard('decisions', d.id));
-    for (const x of l.h.links) touched.add(recordShard('decision_links', x.id));
+  const merged = await loadMerged(tx, key, m, embedder);
+  try {
+    const touched = new Set<number>();
+    const segRows = (await tx.query<{ shard_no: number; generation: string; blob_ct: Uint8Array }>(
+      `SELECT shard_no, generation::text AS generation, blob_ct FROM zeusi.${B1_INDEX_TABLE} WHERE key_version = $1 AND kind = 'segment'`, [kv])).rows;
+    for (const r of segRows) {
+      const listed = m.segments.find((s) => s.no === r.shard_no);
+      if (!listed) continue;
+      const l = openLayer(key, { kind: 'segment', no: r.shard_no }, r.blob_ct, listed);
+      try {
+        for (const n of l.h.notes) touched.add(noteShard(n.id));
+        for (const c of l.chunks) touched.add(noteShard(c.noteId));
+        for (const t of l.h.tomb.chunks) touched.add(noteShard(t.note));
+        for (const f of l.h.facts) touched.add(recordShard('facts', f.id));
+        for (const d of l.h.decisions) touched.add(recordShard('decisions', d.id));
+        for (const x of l.h.links) touched.add(recordShard('decision_links', x.id));
+        for (const v of l.vectors) {
+          const c = merged.chunks.get(v.id);
+          if (c) touched.add(noteShard(c.noteId));
+        }
+      } finally {
+        l.plain.fill(0);
+      }
+    }
+    const generation = m.generation;
+    const base = new Map(m.base.map((b) => [b.no, b]));
+    for (const l of baseLayers(merged, generation, kv, touched)) {
+      const s = sealLayer(key, l.h, l.chunks, vecSection(merged.embedder, l.vectors));
+      await putObject(tx, kv, 'base', l.h.no, generation, s.blob);
+      base.set(l.h.no, { no: l.h.no, generation, bytes: s.bytes });
+    }
+    await tx.query(`DELETE FROM zeusi.${B1_INDEX_TABLE} WHERE key_version = $1 AND kind = 'segment'`, [kv]);
+    const next: Manifest = { ...m, base: [...base.values()].sort((a, b) => a.no - b.no), segments: [], nextSegment: m.nextSegment };
+    await putObject(tx, kv, 'manifest', 0, generation, sealManifest(key, next));
+  } finally {
+    merged.wipe();
   }
-  const generation = m.generation;
-  const base = new Map(m.base.map((b) => [b.no, b]));
-  for (const l of baseLayers(merged, generation, kv, touched)) {
-    const s = sealLayer(key, l.h, l.chunks);
-    await putObject(tx, kv, 'base', l.h.no, generation, s.blob);
-    base.set(l.h.no, { no: l.h.no, generation, bytes: s.bytes });
-  }
-  await tx.query(`DELETE FROM zeusi.${B1_INDEX_TABLE} WHERE key_version = $1 AND kind = 'segment'`, [kv]);
-  const next: Manifest = { ...m, base: [...base.values()].sort((a, b) => a.no - b.no), segments: [], nextSegment: m.nextSegment };
-  await putObject(tx, kv, 'manifest', 0, generation, sealManifest(key, next));
 }
 
 // ---------------------------------------------------------------------------
@@ -601,12 +1156,24 @@ export interface Packed {
   readonly positions: Uint16Array;
   /** notes / facts / decisions / links as UTF-8 JSON. */
   readonly records: Buffer;
+  /**
+   * KTD8, meaning vectors of `embedder` by chunk ordinal: vecQ[i * LOCAL_EMBED_DIMS ..] int8 values, vecScale[i],
+   * vecHas[i] = 1 when present. Allocated for every chunk when meaning search is on (a read-side fill writes into
+   * them, so the accounted bytes never change); empty and `embedder` null when it is off.
+   */
+  readonly embedder: string | null;
+  readonly vecQ: Int8Array;
+  readonly vecScale: Float32Array;
+  readonly vecHas: Uint8Array;
   /** Plain bytes of all the above (the cache accounts bytes x 1.25). */
   readonly bytes: number;
 }
 
-/** Pack a merged state (transient term interning; the result holds no Map). */
-export function pack(m: Merged, generation: number): Packed {
+/**
+ * Pack a merged state (transient term interning; the result holds no Map). With `meaning`, the vector arrays are
+ * allocated for every chunk and hold m's live vectors.
+ */
+export function pack(m: Merged, generation: number, meaning = false): Packed {
   const chunks = [...m.chunks.values()].sort((a, b) => a.id - b.id);
   const chunkIds = new Float64Array(chunks.length);
   const chunkNotes = new Float64Array(chunks.length);
@@ -672,14 +1239,34 @@ export function pack(m: Merged, generation: number): Packed {
     notes: [...m.notes.values()].sort((a, b) => a.id - b.id), facts: [...m.facts.values()].sort((a, b) => a.id - b.id),
     decisions: [...m.decisions.values()].sort((a, b) => a.id - b.id), links: [...m.links.values()].sort((a, b) => a.id - b.id),
   } satisfies IndexRecords), 'utf8');
+  const withVec = meaning && m.embedder !== null;
+  const n = withVec ? chunks.length : 0;
+  const vecQ = new Int8Array(n * LOCAL_EMBED_DIMS);
+  const vecScale = new Float32Array(n);
+  const vecHas = new Uint8Array(n);
+  if (withVec) {
+    chunks.forEach((c, i) => {
+      const v = m.liveVector(c.id);
+      if (!v || v.q.length !== LOCAL_EMBED_DIMS) return;
+      vecQ.set(v.q, i * LOCAL_EMBED_DIMS);
+      vecScale[i] = v.scale;
+      vecHas[i] = 1;
+    });
+  }
   const bytes = chunkIds.byteLength + chunkNotes.byteLength + terms.length + termOff.byteLength + postStart.byteLength + postChunk.byteLength
-    + postNPos.byteLength + postPosSample.byteLength + positions.byteLength + records.length;
-  return { generation, coverage: m.coverage(), chunkIds, chunkNotes, terms, termOff, postStart, postChunk, postNPos, postPosSample, positions, records, bytes };
+    + postNPos.byteLength + postPosSample.byteLength + positions.byteLength + records.length + vecQ.byteLength + vecScale.byteLength + vecHas.byteLength;
+  return {
+    generation, coverage: m.coverage(), chunkIds, chunkNotes, terms, termOff, postStart, postChunk, postNPos, postPosSample, positions, records,
+    embedder: withVec ? m.embedder : null, vecQ, vecScale, vecHas, bytes,
+  };
 }
 
-/** Zero every buffer of a packed copy (eviction; best effort, parent §4.3 step 3). */
+/**
+ * Zero every buffer of a packed copy (eviction; best effort, parent §4.3 step 3). Generic over every ArrayBuffer view
+ * the object holds, so an array added later is never missed (KTD8).
+ */
 export function wipePacked(p: Packed): void {
-  for (const b of [p.chunkIds, p.chunkNotes, p.terms, p.termOff, p.postStart, p.postChunk, p.postNPos, p.postPosSample, p.positions, p.records]) b.fill(0);
+  for (const v of Object.values(p)) if (ArrayBuffer.isView(v) && !(v instanceof DataView)) (v as Uint8Array).fill(0);
 }
 
 /** The term index of `word`, or -1. */
@@ -733,20 +1320,37 @@ export interface LoadOutcome { packed: Packed; rebuilt: boolean }
 /**
  * The packed index of key.keyVersion for a read: the persisted one when its manifest opens, every listed
  * object opens and matches, and its coverage equals `dbCov`; otherwise a build from rows (nothing written).
+ * `meaning` (search on): keep and pack the vectors of that embedder; a build from rows carries the stored ones over
+ * by digest (KTD7). Without it, no vector is kept in memory.
  */
-export async function loadPacked(db: Db, key: WorkspaceKey, dbCov: Coverage): Promise<LoadOutcome> {
-  if (await hasIndexTable(db)) {
+export async function loadPacked(db: Db, key: WorkspaceKey, dbCov: Coverage, meaning?: { embedder: string }): Promise<LoadOutcome> {
+  const embedder = meaning?.embedder ?? null;
+  const hasTable = await hasIndexTable(db);
+  let generation = 0;
+  if (hasTable) {
     const { manifest, rowGeneration } = await readManifest(db, key);
+    generation = rowGeneration;
     if (manifest && sameCoverage(manifest.coverage, dbCov)) {
       try {
-        return { packed: pack(await loadMerged(db, key, manifest), manifest.generation), rebuilt: false };
+        const merged = await loadMerged(db, key, manifest, embedder);
+        try {
+          return { packed: pack(merged, manifest.generation, embedder !== null), rebuilt: false };
+        } finally {
+          merged.wipe();
+        }
       } catch (e) {
         if (!(e instanceof IndexStale)) throw e;
       }
     }
-    return { packed: pack(await buildFromRows(db, key), rowGeneration), rebuilt: true };
   }
-  return { packed: pack(await buildFromRows(db, key), 0), rebuilt: true };
+  const fields = embedder !== null ? new Map<number, PassageFields>() : undefined;
+  const merged = await buildFromRows(db, key, embedder, fields);
+  try {
+    if (embedder !== null && fields && hasTable) carryVectors(merged, passagesOf(merged, fields, merged.chunks.keys()), await carryCandidates(db, key, embedder, merged));
+    return { packed: pack(merged, generation, embedder !== null), rebuilt: true };
+  } finally {
+    merged.wipe();
+  }
 }
 
 /** The manifest row's generation (0 when none): the cache freshness key, read in the request (still sealed). */
