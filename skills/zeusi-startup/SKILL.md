@@ -1,11 +1,11 @@
 ---
 name: zeusi-startup
-description: Use when starting a session or a new task that shares the Work / Northbank / ClientCo memory through Zeusi, before answering a question or asking the owner anything, and when logging a decision the owner actually made. Loads standing rules, focus and recent decisions, gets the locks and parked items that apply to the task, searches Zeusi first, cites sources, and keeps the Plankiva exclusion and read-only default.
+description: Use when starting a session or a new task that shares Sovra / Northbank / CLIENT memory through Zeusi, before answering a question or asking the owner anything, and when logging a decision the owner actually made. Loads standing rules, focus and recent decisions, gets the locks and parked items that apply to the task, searches Zeusi first, cites sources, and keeps the Plankiva exclusion and read-only default.
 ---
 
 # Zeusi startup
 
-Zeusi is the team's sourced memory: a shared, model-agnostic memory for decisions, digs, parked items and locks, named after a cat. It holds standing rules, current focus, the owner's decisions and notes. Every item carries `source_uri` and `source_ts`. The full self-description is the MCP resource `zeusi://about` (also found by `zeusi_search` "what is zeusi"). This skill is the canonical text for every assistant (Grok Bot, Claude, Cursor, any MCP client). Tool names: each `zeusi_*` tool also answers to a short alias with the same behaviour.
+Zeusi is Sovra's sourced memory: a shared, model-agnostic memory for decisions, digs, parked items and locks, named after a cat. It holds standing rules, current focus, the owner's decisions and notes. Every item carries `source_uri` and `source_ts`. The full self-description is the MCP resource `zeusi://about` (also found by `zeusi_search` "what is zeusi"). This skill is the canonical text for every assistant (Grok Bot, Claude, Cursor, any MCP client). Tool names: each `zeusi_*` tool also answers to a short alias with the same behaviour.
 
 | Tool | Alias | Kind |
 |---|---|---|
@@ -19,7 +19,7 @@ Zeusi is the team's sourced memory: a shared, model-agnostic memory for decision
 
 ## Every session
 
-1. **Session start.** Call `zeusi_startup` (alias `startup`) once. Follow the standing rules, current focus and recent decisions it returns. Rules come from locks in notes (standing folders); the structured facts table is empty unless a typed import writes it; current focus comes from the HQ sync once its typed Focus block is exported. Startup returns **every** current standing rule: the top-ranked ones in `rules` (compact one-line form with `id`, `scope`, `text` and `cite`; ranked fact rules first, then scope team, product, clientco, others, newest first, within a token budget) and all the others in `rules_remainder`, each with `id`, `subject`, `cite` and `reason` (`budget`, or `too_long`: never truncated). A remainder rule is not dropped and binds like a served one: when a task touches it, look it up with `zeusi_context_for_task` (its `subject` is the note title) or `zeusi_search`. `rules_note` says how many were served and listed; `rules_total` gives the total. Northbank product locks are standing only when their note marks them (`standing_locks:`, proposed by a documented classifier); other current locks come from `zeusi_context_for_task`. Focus lists the newest entry per subject. Superseded and expired locks are never served as rules (see "Lock lifecycle" below).
+1. **Session start.** Call `zeusi_startup` (alias `startup`) once. Follow the standing rules, current focus and recent decisions it returns. Rules come from locks in notes (standing folders); the structured facts table is empty unless a typed import writes it; current focus comes from the HQ sync once its typed Focus block is exported. Startup returns **every** current standing rule: the top-ranked ones in `rules` (compact one-line form with `id`, `scope`, `text` and `cite`; ranked fact rules first, then scope work, product, client, others, newest first, within a token budget) and all the others in `rules_remainder`, each with `id`, `subject`, `cite` and `reason` (`budget`, or `too_long`: never truncated). A remainder rule is not dropped and binds like a served one: when a task touches it, look it up with `zeusi_context_for_task` (its `subject` is the note title) or `zeusi_search`. `rules_note` says how many were served and listed; `rules_total` gives the total. Northbank product locks are standing only when their note marks them (`standing_locks:`, proposed by a documented classifier); other current locks come from `zeusi_context_for_task`. Focus lists the newest entry per subject. Superseded and expired locks are never served as rules (see "Lock lifecycle" below).
 2. **First run.** If startup comes back empty, call `zeusi_onboarding_status` (alias `onboarding_status`). It returns counts only. When it says `empty: true`, tell the user Zeusi has nothing to cite yet and show the import commands it lists (or run the `onboarding` prompt): the user runs `zeusi onboard --markdown <notes-folder> --scope work` locally, which is a dry run (counts only, nothing written), and only then the `zeusi import ... --real` command it prints. A connector cannot force a model to run anything, and you cannot run the import for the user: never claim you ran it. Decisions, rules and focus are only imported from entries with an explicit header (invent=NO); names, emails and phone numbers are not filtered, so the user should check the input first.
 
 ## Every task
@@ -62,7 +62,7 @@ The superseding note must be newer (`source_ts`); otherwise the claim is ignored
 
 ## The Plankiva exclusion
 
-- Plankiva (any spelling) is excluded from Zeusi. Do not search for it, do not log it, do not store it anywhere else instead.
+- Plankiva / Plaankiva (any spelling) is excluded from Zeusi. Do not search for it, do not log it, do not store it anywhere else instead.
 - Walled items are **omitted** and counted in `withheld`. Never paraphrase, summarise, guess or reword around the wall, and never try to reconstruct what was withheld.
 
 ## Read-only by default
@@ -78,7 +78,7 @@ The superseding note must be newer (`source_ts`); otherwise the claim is ignored
 claude mcp add --transport http zeusi https://mcp.zeusi.dev/mcp --header "Authorization: Bearer $ZEUSI_READ_TOKEN"
 ```
 
-**claude.ai / Claude Desktop (OAuth; ships with the OAuth release, live after its deploy):** Customize > Connectors, + Add, Add custom connector, URL `https://mcp.zeusi.dev/mcp`, then sign in with GitHub and approve the Zeusi read-only consent screen. No token or header is pasted. Claude Code can do the same without a header (`claude mcp add --transport http zeusi https://mcp.zeusi.dev/mcp`, then `/mcp` to sign in). A connection made this way is always read-only (never `zeusi_log_decision`); the bearer token above keeps working unchanged.
+**claude.ai / Claude Desktop (OAuth; ships with the OAuth release, live after its deploy):** Customize > Connectors, + Add, Add custom connector, URL `https://mcp.zeusi.dev/mcp`, then sign in with GitHub and approve the Zeusi consent screen (a Sovra member picks the Sovra workspace or their personal workspace there). No token or header is pasted. Claude Code can do the same without a header (`claude mcp add --transport http zeusi https://mcp.zeusi.dev/mcp`, then `/mcp` to sign in). A connection to the Sovra workspace made this way is always read-only (never `zeusi_log_decision`); one to a personal workspace can also write into that workspace only: filling your memory (zeusi_import_commit) is only after a preview you approve, and a nightly sync you set up (zeusi_sync_batch) adds, updates and removes the listed notes with no preview step; the bearer token above keeps working unchanged.
 
 Cursor, Grok Bot, other clients and the exact claude.ai steps: `docs/mcp.md`, "Startup snippets".
 

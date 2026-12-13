@@ -31,10 +31,13 @@ const FLAG_BS = 0x10;
 const FLAG_AT = 0x40;
 const FLAG_ED = 0x80;
 
-export type WebAuthnRefusal =
-  | 'malformed' | 'too_large' | 'client_data' | 'type' | 'challenge' | 'origin' | 'cross_origin'
-  | 'rp_id' | 'user_present' | 'user_verified' | 'flags' | 'credential' | 'key' | 'alg' | 'format'
-  | 'attestation' | 'signature' | 'counter';
+/** Every reason verifyRegistration / verifyAssertion can refuse with (a closed set: the unlock audit names it, src/enroll-audit.ts). */
+export const WEBAUTHN_REFUSALS = [
+  'malformed', 'too_large', 'client_data', 'type', 'challenge', 'origin', 'cross_origin',
+  'rp_id', 'user_present', 'user_verified', 'flags', 'credential', 'key', 'alg', 'format',
+  'attestation', 'signature', 'counter',
+] as const;
+export type WebAuthnRefusal = (typeof WEBAUTHN_REFUSALS)[number];
 
 export type Verified<T> = { ok: true; value: T } | { ok: false; reason: WebAuthnRefusal };
 const no = <T>(reason: WebAuthnRefusal): Verified<T> => ({ ok: false, reason });

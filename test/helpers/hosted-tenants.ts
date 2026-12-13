@@ -1,10 +1,11 @@
 // Test-only harness for open sign-up (docs/plans/2026-11-18-open-signup-workspaces-plan.md): the
 // hosted handler on an ephemeral 127.0.0.1 port with OAuth (FAKE GitHub, injected), static bearer
-// tokens, the team read path (SET ROLE zeusi_box_ro on PGlite) and personal workspaces (real
+// tokens, the Sovra read path (SET ROLE zeusi_box_ro on PGlite) and personal workspaces (real
 // provisioning and real workspace sessions, test/helpers/tenant-fixture.ts). Nothing leaves loopback.
 import assert from 'node:assert/strict';
 import { chmodSync, writeFileSync } from 'node:fs';
 import { createServer, request, type Server } from 'node:http';
+import { createServer as createHttpsServer } from 'node:https';
 import type { AddressInfo } from 'node:net';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
@@ -13,11 +14,12 @@ import { Authenticator } from '../../src/mcp-auth.ts';
 import { createHostedHandler, type HostedLimits, type TenantRoutes, type WorkspaceWriteLimits } from '../../src/mcp-hosted.ts';
 import { CLAUDE_CALLBACK, OAuthServer, pkceChallenge, type OAuthLimits, type TenantSignup } from '../../src/mcp-oauth.ts';
 import type { GithubApi, GithubIdentity } from '../../src/mcp-oauth-github.ts';
-import { OAuthStore } from '../../src/mcp-oauth-store.ts';
+import { OAuthStore, type WorkspaceKind } from '../../src/mcp-oauth-store.ts';
 import { createMcpState, type McpDeps, type McpState } from '../../src/mcp-server.ts';
-import { sessionEndHook } from '../../src/mcp.ts';
+import { sealedIndexHook, sessionEndHook } from '../../src/mcp.ts';
+import type { LocalEmbedder } from '../../src/local-embed.ts';
 import { B1Cache } from '../../src/b1-cache.ts';
-import { b1IndexHook, type HookStats } from '../../src/b1-index.ts';
+import { emptyHookStats, type HookStats } from '../../src/b1-index.ts';
 import { RecoveryAttemptLimiter } from '../../src/recovery-limit.ts';
 import { generateToken, hashSecret, verifySecret, withTokenFile, type TokenRow } from '../../src/mcp-tokens.ts';
 import { search as realSearch, type SearchOptions } from '../../src/search.ts';
@@ -27,6 +29,9 @@ import { buildWsAuditLine } from '../../src/workspace-audit.ts';
 import { WorkspaceWrites } from '../../src/workspace-write.ts';
 import { safeMkdtemp } from './safe-tmp.ts';
 import { asLogin } from './tenant-fixture.ts';
+import { DashboardData } from '../../src/dashboard-data.ts';
+import { createDashboard, type AssetBundle, type DashboardLimits } from '../../src/dashboard-routes.ts';
+import { DashboardSessions, SESSION_COOKIE, webSignin } from '../../src/dashboard-session.ts';
 
 export const ISSUER = 'https://mcp.zeusi.dev';
 export const RESOURCE = `${ISSUER}/mcp`;
@@ -35,15 +40,15 @@ const FAST = { alg: 'argon2id' as const, params: { m: 64, t: 1, p: 1, dkLen: 32 
 export const HOTMAIL = 'near-miss@example.invalid';
 export const STRANGER_EMAIL = ['someone', 'example.com'].join('@');
 
-/** GitHub codes the fake accepts. operator members first; everyone else gets a personal workspace. */
+/** GitHub codes the fake accepts. Sovra members first; everyone else gets a personal workspace. */
 export const IDENTITIES: Record<string, GithubIdentity> = {
   'gh-login': { id: 101, login: 'OperatorOwner', verifiedEmails: [] },
-  'gh-operator': { id: 102, login: 'operator-bot', verifiedEmails: ['operator@example.com'] },
+  'gh-work': { id: 102, login: 'work-bot', verifiedEmails: ['operator@example.com'] },
   'gh-gmail': { id: 103, login: 'other-name', verifiedEmails: ['owner@example.com'] },
   'gh-hotmail': { id: 104, login: 'hot-user', verifiedEmails: [HOTMAIL] },
   'gh-stranger': { id: 105, login: 'stranger', verifiedEmails: [STRANGER_EMAIL] },
   'gh-stranger-renamed': { id: 105, login: 'stranger2', verifiedEmails: [] },
-  'gh-visitor': { id: 106, login: 'open-user', verifiedEmails: [['visitor', 'sovra.ch'].join('@')] },
+  'gh-johnny': { id: 106, login: 'johnny763', verifiedEmails: [['johnny', 'sovra.ch'].join('@')] },
   'gh-b': { id: 107, login: 'user-b', verifiedEmails: [] },
 };
 /** n0..n49: distinct new identities for limit tests. */
@@ -78,7 +83,7 @@ export async function mintStatic(cls: 'read' | 'write'): Promise<{ token: string
   };
 }
 
-/** A HOME with a service file naming the read-only the team login (the read gate parses it offline). */
+/** A HOME with a service file naming the read-only Sovra login (the read gate parses it offline). */
 export function serviceHome(): string {
   const home = tokDir();
   const svc = (name: string, user: string) => `[${name}]\nhost=db.invalid\nport=5432\ndbname=zeusi\nuser=${user}\nsslmode=verify-full\nsslrootcert=system\nchannel_binding=require\n`;
@@ -105,7 +110,32 @@ export interface TenantHarness {
   hookStats: HookStats;
   /** C7: session-end hook calls (grant, tenant, reason). */
   ended: Array<{ grantId: string; tenant: string; reason: string }>;
+  /** The web dashboard's session store (docs/plans/2026-12-03-memory-dashboard.md), when `dashboard` was asked for. */
+  sessions: DashboardSessions | null;
   close: () => Promise<void>;
+}
+
+/** A stand-in for the dashboard bundle (src/dashboard/): the routes serve whatever bundle they are given. */
+export const TEST_ASSETS: AssetBundle = {
+  version: 'testbundle000001',
+  files: new Map([
+    ['app.js', { body: Buffer.from('export {};\n'), type: 'text/javascript; charset=utf-8' }],
+    ['sky.js', { body: Buffer.from('export {};\n'), type: 'text/javascript; charset=utf-8' }],
+    ['markdown.js', { body: Buffer.from('export {};\n'), type: 'text/javascript; charset=utf-8' }],
+    ['intro.js', { body: Buffer.from('export {};\n'), type: 'text/javascript; charset=utf-8' }],
+    ['app.css', { body: Buffer.from('body{}\n'), type: 'text/css; charset=utf-8' }],
+  ]),
+};
+
+export interface DashboardHarnessOptions {
+  /** The bundle (default TEST_ASSETS; null: the dashboard answers 503). */
+  assets?: AssetBundle | null;
+  limits?: Partial<DashboardLimits>;
+  /** The session store's and the limiter's clock (ms). */
+  now?: () => number;
+  /** The data layer's clock (timeline window, sync badge). */
+  dataNow?: () => Date;
+  indexTtlMs?: number;
 }
 
 export interface TenantHarnessOptions {
@@ -152,6 +182,12 @@ export interface TenantHarnessOptions {
   };
   /** C7: the cache (default a fresh B1Cache). */
   cache?: B1Cache;
+  /** The process's local embedder, wired like src/mcp.ts (sealedIndexHook + the sealed read route). Default: none. */
+  localEmbed?: LocalEmbedder;
+  /** The web dashboard under /app, wired as src/mcp.ts wires it. Default: none (/app answers 404). */
+  dashboard?: DashboardHarnessOptions;
+  /** Serve HTTPS with this key and certificate (the dashboard screenshots: __Host- cookies need a secure origin). */
+  tls?: { key: string; cert: string };
 }
 
 function asRole(db: Db, role: string): (service: string) => Promise<Db> {
@@ -169,17 +205,8 @@ export async function startTenantHosted(o: TenantHarnessOptions): Promise<Tenant
   const state = createMcpState();
   const cache = o.cache ?? new B1Cache();
   const ended: TenantHarness['ended'] = [];
-  const hookStats: HookStats = { segments: 0, rebuilds: 0, compactions: 0, skippedNoTable: 0 };
+  const hookStats: HookStats = emptyHookStats();
   const dataDir = tokDir();
-  // C7 KTD4: the session-end hook src/mcp.ts wires (the same function), plus a record of each call.
-  const hook = sessionEndHook(cache, state);
-  const store = new OAuthStore({
-    hashKey: KEY, path: join(dataDir, 'mcp-oauth.json'),
-    onSessionEnded: (e) => {
-      ended.push(e);
-      hook(e);
-    },
-  });
   const mode = o.tenants ?? 'on';
   const dir = mode === 'off' ? null : new TenantDirectory({ connectAdmin: asLogin(o.db, 'zeusi_tenant_admin'), maxTenants: o.maxTenants, bornEncrypted: o.flagOn !== undefined });
   const router = mode === 'off' ? null : new TenantRouter({ connectRuntime: asLogin(o.db, 'zeusi_tenant_rt'), cacheMs: o.routerCacheMs });
@@ -191,10 +218,22 @@ export async function startTenantHosted(o: TenantHarnessOptions): Promise<Tenant
       openWrite: (t) => new TenantWriter({ connectWriter: asLogin(o.db, TENANT_WR_ROLE), check: (x) => router.check(x) }).open(t),
       encState: (t) => router.encState(t),
       audit: (e) => wsAudits.push(buildWsAuditLine(e)),
-      indexHook: (key) => b1IndexHook(key, hookStats),
+      indexHook: sealedIndexHook(o.localEmbed, hookStats),
     })
     : null;
+  // C7 KTD4: the session-end hook src/mcp.ts wires (the same function, with the same writes: review r1 P2-3 of #69),
+  // plus a record of each call.
+  const hook = sessionEndHook(cache, state, writes ?? undefined);
+  const store = new OAuthStore({
+    hashKey: KEY, path: join(dataDir, 'mcp-oauth.json'),
+    onSessionEnded: (e) => {
+      ended.push(e);
+      hook(e);
+    },
+  });
+  const sessions = o.dashboard ? new DashboardSessions({ now: o.dashboard.now }) : null;
   const server = new OAuthServer({
+    ...(sessions ? { web: webSignin(sessions, signup) } : {}),
     issuer: ISSUER, githubClientId: 'Iv1.testclientid', github: fakeGithub(), signingKey: KEY, store, limits: o.limits,
     cimdFetch: async () => { throw new Error('unreachable'); }, tenants: signup, audit: (e) => audits.push(buildAuditLine(e)),
     workspaceWrite: o.writer !== undefined,
@@ -202,7 +241,7 @@ export async function startTenantHosted(o: TenantHarnessOptions): Promise<Tenant
       keys: { mode: o.flagOn.keysMode ?? 'on', catalog: dir, limiter: new RecoveryAttemptLimiter({ hashKey: KEY, file: join(dataDir, '.zeusi', 'recovery-attempts.json') }), newDek: o.flagOn.newDek },
     } : {}),
   });
-  const srv: Server = createServer();
+  const srv: Server = o.tls ? createHttpsServer({ key: o.tls.key, cert: o.tls.cert }) : createServer();
   await new Promise<void>((res) => srv.listen(0, '127.0.0.1', res));
   const port = (srv.address() as AddressInfo).port;
   const deps: McpDeps = {
@@ -213,13 +252,21 @@ export async function startTenantHosted(o: TenantHarnessOptions): Promise<Tenant
     ...(o.over ?? {}),
   };
   const authenticator = o.authenticator ?? new Authenticator({ tokensPath, verify: (r, s) => verifySecret(r, s), oauth: server });
+  const dashboard = sessions && o.dashboard
+    ? createDashboard({
+      sessions, assets: o.dashboard.assets === undefined ? TEST_ASSETS : o.dashboard.assets, limits: o.dashboard.limits, now: o.dashboard.now,
+      data: new DashboardData({ deps, tenants: o.routes ?? router ?? undefined, state, now: o.dashboard.dataNow, indexTtlMs: o.dashboard.indexTtlMs }),
+      signin: (req, res, ip) => server.startWebSignin(req, res, ip),
+    })
+    : undefined;
   srv.on('request', createHostedHandler({
     deps, state, authenticator, allowedHosts: [`127.0.0.1:${port}`], log: (l) => logs.push(l),
     oauth: { state: 'enabled', server }, tenants: o.routes ?? router ?? undefined, limits: o.hostedLimits,
-    writes: writes ?? undefined, wsAudit: (e) => wsAudits.push(buildWsAuditLine(e)), wsLimits: o.wsLimits, cache,
+    writes: writes ?? undefined, wsAudit: (e) => wsAudits.push(buildWsAuditLine(e)), wsLimits: o.wsLimits, cache, dashboard,
+    ...(o.localEmbed ? { localEmbed: o.localEmbed } : {}),
   }));
   return {
-    port, logs, audits, store, dir, router, writes, wsAudits, cache, state, hookStats, ended,
+    port, logs, audits, store, dir, router, writes, wsAudits, cache, state, hookStats, ended, sessions,
     close: () => new Promise((res) => srv.close(() => { writes?.close(); res(); })),
   };
 }
@@ -264,14 +311,22 @@ export async function toConsent(h: TenantHarness, clientId: string, ghCode: stri
   return { consent, cookie };
 }
 
-/** The whole sign-in for a GitHub code: consent approved, code exchanged. Returns the tokens. */
-export async function signIn(h: TenantHarness, ghCode: string, ip?: string): Promise<{ access: string; refresh: string; clientId: string; consent: Resp; scope: string }> {
+/**
+ * The whole sign-in for a GitHub code: consent approved, code exchanged. Returns the tokens. A Sovra member's page has
+ * the workspace chooser (docs/plans/2026-11-22-oauth-workspace-chooser.md): `workspace` is its pick, given exactly when
+ * the page has the chooser (asserted both ways: no silent default here).
+ */
+export async function signIn(
+  h: TenantHarness, ghCode: string, ip?: string, workspace?: WorkspaceKind,
+): Promise<{ access: string; refresh: string; clientId: string; consent: Resp; scope: string }> {
   const clientId = await dcrClient(h);
   const { consent, cookie } = await toConsent(h, clientId, ghCode, ip);
   assert.equal(consent.status, 200, `${ghCode}: ${consent.body}`);
+  const chooser = /<input type="radio" name="workspace"/.test(consent.body);
+  if (chooser !== (workspace !== undefined)) assert.fail(`${ghCode}: ${chooser ? 'the workspace chooser needs a pick' : 'no chooser on this page'}`);
   const ok = await send(h.port, {
     method: 'POST', path: '/oauth/consent', headers: { ...FORM, cookie },
-    body: form({ txn: hidden(consent.body, 'txn'), csrf: hidden(consent.body, 'csrf'), decision: 'approve' }),
+    body: form({ txn: hidden(consent.body, 'txn'), csrf: hidden(consent.body, 'csrf'), decision: 'approve', ...(workspace ? { workspace } : {}) }),
   });
   assert.equal(ok.status, 302);
   const code = loc(ok).searchParams.get('code')!;
@@ -282,6 +337,27 @@ export async function signIn(h: TenantHarness, ghCode: string, ip?: string): Pro
   assert.equal(t.status, 200, t.body);
   const j = JSON.parse(t.body) as { access_token: string; refresh_token: string; scope: string };
   return { access: j.access_token, refresh: j.refresh_token, clientId, consent, scope: j.scope };
+}
+
+/**
+ * The web dashboard's sign-in (KTD1) for a GitHub code: /app/signin/github -> fake GitHub -> the one callback. Returns the
+ * session cookie pair (`__Host-zeusi_session=<id>`, '' when none was set), the sign-in binding cookie and the callback answer.
+ */
+export async function webSignIn(h: TenantHarness, ghCode: string, ip = '198.51.100.20'): Promise<{ cookie: string; bind: string; state: string; callback: Resp }> {
+  const a = await send(h.port, { path: '/app/signin/github', headers: { 'fly-client-ip': ip } });
+  assert.equal(a.status, 302, a.body);
+  assert.equal(loc(a).origin + loc(a).pathname, 'https://github.com/login/oauth/authorize');
+  const bind = String((a.headers['set-cookie'] as string[])[0]).split(';')[0]!;
+  const state = loc(a).searchParams.get('state')!;
+  const callback = await send(h.port, { path: `/oauth/github/callback?code=${ghCode}&state=${state}`, headers: { cookie: bind, 'fly-client-ip': ip } });
+  const set = (callback.headers['set-cookie'] as string[] | undefined) ?? [];
+  const cookie = set.map((c) => c.split(';')[0]!).find((c) => c.startsWith(`${SESSION_COOKIE}=`) && c !== `${SESSION_COOKIE}=`) ?? '';
+  return { cookie, bind, state, callback };
+}
+
+/** GET a dashboard path with a session cookie (or none). */
+export function appGet(h: TenantHarness, path: string, cookie: string | null, extra: Record<string, string> = {}): Promise<Resp> {
+  return send(h.port, { path, headers: { ...(cookie ? { cookie } : {}), ...extra } });
 }
 
 export async function refresh(h: TenantHarness, clientId: string, refreshToken: string): Promise<{ access: string; refresh: string }> {

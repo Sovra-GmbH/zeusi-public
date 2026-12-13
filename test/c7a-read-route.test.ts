@@ -16,14 +16,14 @@ import { asOwner, tenantTestDb } from './helpers/tenant-fixture.ts';
 
 let db: Db;
 let h: TenantHarness;
-let teamRead: string;
+let workRead: string;
 const spy = { encState: 0, open: 0, check: 0, embed: 0 };
 let override: { tenant: string; value: string | 'throw' } | null = null;
 
 before(async () => {
   db = await tenantTestDb({ writer: true });
   const read = await mintStatic('read');
-  teamRead = read.token;
+  workRead = read.token;
   // The request-side routes, spied: every workspace session (open) and every state read (encState) is counted.
   let inner: TenantRoutes | null = null;
   const routes: TenantRoutes = {
@@ -138,11 +138,11 @@ test('encrypting is read on the sealed route (mixed shapes): a sealed row is fou
   await setState(db, t, 'on');
 });
 
-test('the team never routes: a team read token never triggers a state read; a personal plain workspace reads enc_state once per request', async () => {
+test('Sovra never routes: a Sovra read token never triggers a state read; a personal plain workspace reads enc_state once per request', async () => {
   const before = spy.encState;
-  for (const tool of ['zeusi_startup', 'zeusi_onboarding_status'] as const) assert.equal((await call(teamRead, tool)).isError, false);
-  assert.equal((await call(teamRead, 'zeusi_search', { query: 'pricing' })).isError, false);
-  assert.equal(spy.encState, before, 'no the team path calls encState / readRouteFor; mutant: route the team through it -> red');
+  for (const tool of ['zeusi_startup', 'zeusi_onboarding_status'] as const) assert.equal((await call(workRead, tool)).isError, false);
+  assert.equal((await call(workRead, 'zeusi_search', { query: 'pricing' })).isError, false);
+  assert.equal(spy.encState, before, 'no Sovra path calls encState / readRouteFor; mutant: route Sovra through it -> red');
   // A personal workspace in `off` (flag off workspaces exist beside born-on ones): plain route, one state read per request.
   await signIn(h, 'gh-n5');
   const t = tenantOf('newbie-5');

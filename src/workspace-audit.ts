@@ -1,5 +1,6 @@
 // Workspace-write audit (docs/plans/2026-11-18-workspace-write-import-plan.md KTD8, R6). One JSON
-// line per import preview, import commit and sync batch (and per refusal of one), and per operator
+// line per import upload call (docs/plans/2026-12-01-bulk-import-preview.md KTD13), import preview, import
+// commit and sync batch (and per refusal of one), and per operator
 // `zeusi workspaces delete` run (action workspace_delete: its dry run, refusal or delete;
 // docs/plans/2026-11-20-workspaces-delete.md KTD12), built ONLY from these fields, in this order:
 //
@@ -22,7 +23,7 @@ import { dirname } from 'node:path';
 import { TENANT_ID_RE } from './tenant-ddl.ts';
 
 export const WS_AUDIT_FIELDS = ['ts', 'request_id', 'github_subject', 'tenant_id', 'grant_hash', 'action', 'outcome', 'counts'] as const;
-export const WS_AUDIT_ACTIONS = ['import_preview', 'import_commit', 'sync', 'workspace_delete'] as const;
+export const WS_AUDIT_ACTIONS = ['import_preview', 'import_commit', 'sync', 'workspace_delete', 'import_upload', 'vault_upsert'] as const;
 export const WS_AUDIT_OUTCOMES = ['ok', 'partial', 'empty', 'duplicate', 'refused', 'too_large', 'rate_limited', 'busy', 'writes_off', 'failed', 'dry_run'] as const;
 export const AUDIT_COUNT_KEYS = [
   'documents', 'items', 'admitted', 'notes', 'chunks', 'rules', 'focus', 'decisions', 'quarantined', 'withheld', 'dropped', 'deleted', 'unchanged', 'errors', 'bytes',

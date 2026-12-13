@@ -6,7 +6,7 @@ import { asPgError, type Db } from './db.ts';
 import { loadWall, recordQuarantine, seedWall, type Wall } from './wall.ts';
 import { mentionsProtectedName } from './sources.ts';
 
-/** 0010 adds clientco (owner rule). personal is reserved and never written in v1. */
+/** 0010 adds client (the owner rule, 14 Nov 2026 19:12). personal is reserved and never written in v1. */
 export const SCOPES = ['work', 'product', 'client', 'personal'] as const;
 export const SOURCE_KINDS = [
   'vault_note', 'lane_md', 'review_ledger', 'github_api', 'runner_log',

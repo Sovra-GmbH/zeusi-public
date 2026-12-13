@@ -4,9 +4,8 @@
 // WIRED ONLY THROUGH TWO FILES (a test pins the import lists): src/workspace-keys.ts (C4: DEK wrap /
 // unwrap, KEKs) and src/workspace-seal.ts (C6: value seal / open and the keyed HMACs of the workspace
 // write path, docs/plans/2026-11-19-c6-write-path.md KTD4-KTD6). Nothing else imports it. It does not
-// mean any workspace is encrypted: that needs ZEUSI_WORKSPACE_ENCRYPTION=on (or enroll) and a
-// workspace in state verified or on. The self-hosted default is off. C2's preview staging seal
-// (src/preview-seal.ts) is separate and stays as it is.
+// mean any workspace is encrypted: that needs a workspace in state verified or on (C8 / flag on, both
+// off today). C2's preview staging seal (src/preview-seal.ts) is separate and stays as it is.
 //
 // What it pins:
 //   * AES-256-GCM (Node built-in), one seal per field value, a random 96-bit nonce per seal, 128-bit tag.
@@ -88,7 +87,7 @@ export const INDEX_TAG = {
 const MANIFEST_OBJECT_ID = 'manifest';
 
 // Copy of TENANT_ID_RE (src/tenant-ddl.ts:36), so this module depends on node:crypto only; a test pins
-// the copy. the team's workspace ('work') is out of scope for workspace encryption.
+// the copy. Sovra's workspace ('work') is out of scope for workspace encryption.
 const TENANT_RE = /^zt_[a-z2-7]{26}$/;
 const IDENT_RE = /^[a-z_][a-z0-9_]{0,62}$/;
 const DECIMAL_RE = /^(0|[1-9][0-9]*)$/;

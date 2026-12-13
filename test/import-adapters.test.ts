@@ -269,7 +269,7 @@ test('structured parser: required fields, invent=NO refusals, facts, links, expi
     ['## 2026-11-16T20:27:00Z owner\nType: retire\nSubject: x\n\nx', 'invalid'],
     ['## 2026-11-16T20:27:00Z owner\nType: rule\n\nno subject', 'invalid'],
     ['## 2026-11-16 owner\nDecision: go\nSaid-at-precision: day\n\nno time', 'unstructured'],
-    ['## 2026-11-16T20:27:00Z the owner Smith\nDecision: go\nSaid-at-precision: day\n\nnot a handle', 'unstructured'],
+    ['## 2026-11-16T20:27:00Z the owner\nDecision: go\nSaid-at-precision: day\n\nnot a handle', 'unstructured'],
   ] as const) {
     const x = e(s);
     assert.ok('skip' in x && x.skip === why, `${why}: ${s.split('\n')[0]}`);
@@ -320,10 +320,10 @@ test('security r1 #1: a partial-clone repo whose missing mailmap blob would lazy
   assert.ok(GIT_LOG_ARGS.includes('log.mailmap=false') && GIT_LOG_ARGS.includes('--no-mailmap'));
 });
 
-test('security r1 #2: the markdown walk applies the wall path rules below the root (plankiva/, requests/, personal/, raw/) and keeps ClientCo/ out of a non-clientco scope', async () => {
+test('security r1 #2: the markdown walk applies the wall path rules below the root (plankiva/, requests/, personal/, raw/) and keeps CLIENT/ out of a non-client scope', async () => {
   const w = base();
   const notes = join(w, 'vault');
-  for (const d of [['plan', 'kiva'].join(''), 'requests', 'personal', 'raw', 'ClientCo', 'ok']) {
+  for (const d of [['plan', 'kiva'].join(''), 'requests', 'personal', 'raw', 'CLIENT', 'ok']) {
     mkdirSync(join(notes, d), { recursive: true });
     writeFileSync(join(notes, d, 'note.md'), `---\ndate: 2026-11-10\n---\nplain synthetic text in ${d === 'ok' ? 'ok' : 'gated'} folder\n`);
   }
@@ -349,10 +349,10 @@ test('review r1 (low): fences in imported text are escaped; same body with diffe
   assert.deepEqual([c.notes_staged, c.deduped], [2, 0]);
 });
 
-test('security r1 re-check: root-anchored wall folders hold for any root (the folder itself, a parent of the vault, nested copies); ClientCo needs --scope clientco', async () => {
+test('security r1 re-check: root-anchored wall folders hold for any root (the folder itself, a parent of the vault, nested copies); CLIENT needs --scope client', async () => {
   const w = base();
   const vault = join(w, 'parent', 'Vault');
-  for (const d of ['ClientCo', 'personal', 'raw', 'a/ClientCo', 'a/personal', 'Bases', 'ok']) {
+  for (const d of ['CLIENT', 'personal', 'raw', 'a/CLIENT', 'a/personal', 'Bases', 'ok']) {
     mkdirSync(join(vault, d), { recursive: true });
     writeFileSync(join(vault, d, 'n.md'), `---\ndate: 2026-11-10\n---\nsynthetic ${d === 'ok' ? 'kept' : 'gated'} note\n`);
   }
@@ -363,11 +363,11 @@ test('security r1 re-check: root-anchored wall folders hold for any root (the fo
     const c = await run(root, 'work');
     assert.equal(c.notes_staged, 1, `root ${root === vault ? 'vault' : 'parent'}: only ok/n.md`);
   }
-  await assert.rejects(run(join(vault, 'ClientCo'), 'work'), /import it with --scope client/);
+  await assert.rejects(run(join(vault, 'CLIENT'), 'work'), /import it with --scope client/);
   await assert.rejects(run(join(vault, 'personal'), 'work'), /walled folder/);
   await assert.rejects(run(join(vault, 'a', 'personal'), 'client'), /walled folder/);
-  const v = await run(join(vault, 'ClientCo'), 'client');
-  assert.equal(v.notes_staged, 1, 'ClientCo with --scope clientco is admitted');
+  const v = await run(join(vault, 'CLIENT'), 'client');
+  assert.equal(v.notes_staged, 1, 'CLIENT with --scope client is admitted');
 });
 
 const SCOPE_PROJECT_TEST: Record<string, string> = { work: 'work', client: 'client' };

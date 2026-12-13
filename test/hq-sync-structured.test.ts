@@ -53,7 +53,7 @@ function rawNote(o: { project: string; kind: string; date?: string }, entries: s
 function config(root: string): SourcesConfig {
   const src = (name: string, scope: string, project: string) =>
     `[[source]]\nname = "${name}"\nkind = "zeus_memory"\nscope = "${scope}"\nroot = "${root}"\ninclude = ["${project}/*.md"]\nproject = "${project}"\n`;
-  return validateSources(parseToml([src('hq-team', 'work', 'team'), src('hq-northbank', 'product', 'northbank'), src('hq-clientco', 'client', 'clientco')].join('\n')), seedWall(), { home: root });
+  return validateSources(parseToml([src('hq-work', 'work', 'work'), src('hq-northbank', 'product', 'northbank'), src('hq-client', 'client', 'client')].join('\n')), seedWall(), { home: root });
 }
 
 interface Env {
@@ -72,7 +72,7 @@ async function fresh(people: string[] = [OWNER]): Promise<Env> {
   const dir = safeMkdtemp(join(tmpdir(), 'zeusi-hq-structured-'));
   const staging = join(dir, 'staging');
   const source = join(dir, 'zeus-hq');
-  for (const p of ['work', 'team', 'northbank', 'client', 'clientco']) {
+  for (const p of ['work', 'northbank', 'client']) {
     mkdirSync(join(staging, p), { recursive: true });
     mkdirSync(join(source, p), { recursive: true });
   }
@@ -90,7 +90,7 @@ async function fresh(people: string[] = [OWNER]): Promise<Env> {
       writeFileSync(join(staging, rel), text);
     },
     filter() {
-      return runExportFilter({ inDir: staging, outDir: source, projects: ['team', 'northbank', 'clientco'] });
+      return runExportFilter({ inDir: staging, outDir: source, projects: ['work', 'northbank', 'client'] });
     },
     async run() {
       const f = env.filter();
@@ -99,7 +99,7 @@ async function fresh(people: string[] = [OWNER]): Promise<Env> {
       try {
         const notes = await importVault({ db, config: cfg, mode: 'full', home: dir, profile: HQ_PROFILE, logPaths: false });
         assert.equal(notes.status, 'ok', notes.error ?? '');
-        const s = await extractHqStructured(db, { mode: notes.mode, host: 'testhost' });
+        const s = await extractHqStructured(db, { mode: notes.mode, host: 'mini' });
         return { notes, s };
       } finally {
         await db.exec('RESET ROLE');
@@ -123,17 +123,17 @@ const facts = async (db: Db) => (await db.query<{ kind: string; subject: string;
   `SELECT kind::text AS kind, subject, text, scope::text AS scope, source_kind::text AS source_kind, source_uri FROM zeusi.facts ORDER BY kind, subject`)).rows;
 const count = async (db: Db, table: string) => (await db.query<{ n: number }>(`SELECT count(*)::int AS n FROM zeusi.${table}`)).rows[0]!.n;
 
-function seedTeam(e: Env): void {
-  e.stage('team/2026-11-16-decisions.md', rawNote({ project: 'team', kind: 'decision' }, [D_GO, D_LOCK, D_PLAIN]));
-  e.stage('team/2026-11-16-memory.md', rawNote({ project: 'team', kind: 'memory' }, [M_FOCUS, M_RULE]));
+function seedWork(e: Env): void {
+  e.stage('work/2026-11-16-decisions.md', rawNote({ project: 'work', kind: 'decision' }, [D_GO, D_LOCK, D_PLAIN]));
+  e.stage('work/2026-11-16-memory.md', rawNote({ project: 'work', kind: 'memory' }, [M_FOCUS, M_RULE]));
   // A chat note is never parsed, even when an entry looks headed.
-  e.stage('team/2026-11-16-chat-t1.md', rawNote({ project: 'team', kind: 'chat' }, [D_GO.replace('quokka', 'chatty')]));
+  e.stage('work/2026-11-16-chat-t1.md', rawNote({ project: 'work', kind: 'chat' }, [D_GO.replace('quokka', 'chatty')]));
 }
 
 test('hq-sync structured: headed decisions -> decisions rows, Type focus/rule -> facts state/rule, unheaded stays a note; startup shows the focus', async () => {
   const e = await fresh();
   try {
-    seedTeam(e);
+    seedWork(e);
     const { notes, s } = await e.run();
     assert.equal(notes.counts.inserted, 3);
     assert.equal(s.status, 'ok', s.error ?? '');
@@ -156,7 +156,7 @@ test('hq-sync structured: headed decisions -> decisions rows, Type focus/rule ->
     assert.equal(go.linked_repo, 'Synthetic-Org/zeusi');
     assert.equal(go.linked_pr, 11);
     assert.equal(go.source_kind, 'zeus_memory');
-    assert.match(go.source_uri, /^hq:team\/entry\/[0-9a-f]{16}$/);
+    assert.match(go.source_uri, /^hq:work\/entry\/[0-9a-f]{16}$/);
     const lock = d.find((x) => x.kind === 'lock')!;
     assert.equal(lock.exact_words_verbatim, false, 'Verbatim defaults to no');
     assert.equal(lock.expires_rule, 'after #13 merges');
@@ -206,7 +206,7 @@ test('hq-sync structured: headed decisions -> decisions rows, Type focus/rule ->
 test('hq-sync structured: unknown speaker -> unknown_person, no people row created; resumable once the person exists', async () => {
   const e = await fresh([]);
   try {
-    seedTeam(e);
+    seedWork(e);
     const { s } = await e.run();
     assert.equal(s.status, 'ok_partial');
     assert.equal(s.write.unknown_person, 4);
@@ -231,7 +231,7 @@ test('hq-sync structured: unknown speaker -> unknown_person, no people row creat
 test('hq-sync structured: a second run inserts nothing (deduped); an edited entry is a conflict, refused, nothing updated', async () => {
   const e = await fresh();
   try {
-    seedTeam(e);
+    seedWork(e);
     await e.run();
     const second = await e.run();
     assert.equal(second.s.status, 'ok');
@@ -240,7 +240,7 @@ test('hq-sync structured: a second run inserts nothing (deduped); an edited entr
     assert.equal(await count(e.db, 'facts'), 2);
 
     // The routine re-exports the same day with one decision entry edited.
-    e.stage('team/2026-11-16-decisions.md', rawNote({ project: 'team', kind: 'decision' }, [D_GO.replace('quokka', 'edited-quokka'), D_LOCK, D_PLAIN]));
+    e.stage('work/2026-11-16-decisions.md', rawNote({ project: 'work', kind: 'decision' }, [D_GO.replace('quokka', 'edited-quokka'), D_LOCK, D_PLAIN]));
     const edited = await e.run();
     assert.equal(edited.notes.counts.updated, 1, 'the note itself is updated in place (notes lifecycle unchanged)');
     assert.equal(edited.s.status, 'ok_partial');
@@ -261,12 +261,12 @@ test('hq-sync structured: a planted walled term or a synthetic secret in a HEADE
     const walled = `## 2026-11-16T10:00:00+01:00 ${OWNER}\nDecision: stop\nSaid-at-precision: minute\nApplies-to: ${WALL_TERM.toLowerCase()}-project\n\nSYNTHETIC stop: wall probe in the header`;
     const secret = `## 2026-11-16T11:00:00+01:00 ${OWNER}\nDecision: park\nSaid-at-precision: minute\n\nSYNTHETIC park, token ${TOKEN}`;
     const clean = `## 2026-11-16T12:00:00+01:00 ${OWNER}\nDecision: ruling\nSaid-at-precision: minute\n\nSYNTHETIC ruling: clean`;
-    e.stage('team/2026-11-16-decisions.md', rawNote({ project: 'team', kind: 'decision' }, [walled, secret, clean]));
+    e.stage('work/2026-11-16-decisions.md', rawNote({ project: 'work', kind: 'decision' }, [walled, secret, clean]));
     const f = e.filter();
     assert.equal(f.status, 'ok');
     assert.equal(f.counts.withheld_by_signal.plankiva, 1);
     assert.equal(f.counts.withheld_by_signal.credential, 1);
-    const out = readFileSync(join(e.source, 'team/2026-11-16-decisions.md'), 'utf8');
+    const out = readFileSync(join(e.source, 'work/2026-11-16-decisions.md'), 'utf8');
     assert.ok(!out.includes(TOKEN) && !out.toLowerCase().includes(WALL_TERM.toLowerCase()));
     const { s } = await e.run();
     assert.equal(s.write.decisions_inserted, 1);
@@ -283,12 +283,12 @@ test('hq-sync structured: a walled header that reaches the source folder anyway 
   const e = await fresh();
   try {
     const walled = `## 2026-11-16T10:00:00+01:00 ${OWNER}\nDecision: stop\nSaid-at-precision: minute\nApplies-to: ${WALL_TERM.toLowerCase()}\n\nSYNTHETIC stop`;
-    writeFileSync(join(e.source, 'team/2026-11-16-decisions.md'), rawNote({ project: 'team', kind: 'decision' }, [walled]));
+    writeFileSync(join(e.source, 'work/2026-11-16-decisions.md'), rawNote({ project: 'work', kind: 'decision' }, [walled]));
     await e.db.exec('SET ROLE zeusi_mini_ingest');
     try {
       const r = await importVault({ db: e.db, config: e.config, mode: 'full', home: e.dir, profile: HQ_PROFILE, logPaths: false });
       assert.equal(r.counts.quarantined, 1);
-      const s = await extractHqStructured(e.db, { mode: 'full', host: 'testhost' });
+      const s = await extractHqStructured(e.db, { mode: 'full', host: 'mini' });
       assert.equal(s.status, 'ok');
       assert.equal(s.runId, null, 'nothing admitted, nothing to write');
     } finally {
@@ -296,17 +296,17 @@ test('hq-sync structured: a walled header that reaches the source folder anyway 
     }
     assert.equal(await count(e.db, 'decisions'), 0);
     const q = (await e.db.query<{ source_uri: string }>(`SELECT source_uri FROM zeusi.quarantine`)).rows;
-    assert.ok(q.length >= 1 && q.every((x) => /^hq:team\/2026-11-16-decisions\.md(#c\d+)?$/.test(x.source_uri)), 'uri + hash only');
+    assert.ok(q.length >= 1 && q.every((x) => /^hq:work\/2026-11-16-decisions\.md(#c\d+)?$/.test(x.source_uri)), 'uri + hash only');
   } finally {
     await e.close();
   }
 });
 
-test('hq-sync structured: scope comes from the source config only; a clientco row is invisible to a team-only reader; a Scope header is refused', async () => {
+test('hq-sync structured: scope comes from the source config only; a client row is invisible to a work-only reader; a Scope header is refused', async () => {
   const e = await fresh();
   try {
-    seedTeam(e);
-    e.stage('clientco/2026-11-16-decisions.md', rawNote({ project: 'clientco', kind: 'decision' }, [D_GO.replace('quokka', 'clientco-desk')]));
+    seedWork(e);
+    e.stage('client/2026-11-16-decisions.md', rawNote({ project: 'client', kind: 'decision' }, [D_GO.replace('quokka', 'client-desk')]));
     e.stage('northbank/2026-11-16-memory.md', rawNote({ project: 'northbank', kind: 'memory' }, [M_FOCUS.replace('numbat', 'northbank-watcher')]));
     // A header cannot pick a scope: an unknown key makes the header invalid (note only).
     e.stage('northbank/2026-11-16-decisions.md', rawNote({ project: 'northbank', kind: 'decision' }, [
@@ -316,7 +316,7 @@ test('hq-sync structured: scope comes from the source config only; a clientco ro
     assert.equal(s.status, 'ok', s.error ?? '');
     assert.equal(s.parse.invalid, 1);
     const d = await decisions(e.db);
-    assert.deepEqual(d.map((x) => [x.scope, x.source_uri.split('/')[0]]).sort(), [['client', 'hq:clientco'], ['work', 'hq:team'], ['work', 'hq:team']]);
+    assert.deepEqual(d.map((x) => [x.scope, x.source_uri.split('/')[0]]).sort(), [['client', 'hq:client'], ['work', 'hq:work'], ['work', 'hq:work']]);
     const f = await facts(e.db);
     assert.ok(f.some((x) => x.scope === 'product' && /northbank-watcher/.test(x.text)));
     assert.doesNotMatch(JSON.stringify(d), /tries to pick a scope/);
@@ -330,7 +330,7 @@ test('hq-sync structured: scope comes from the source config only; a clientco ro
     try {
       const seen = (await e.db.query<{ t: string }>(`SELECT coalesce(string_agg(exact_words, ' '), '') AS t FROM zeusi.decisions`)).rows[0]!.t
         + (await e.db.query<{ t: string }>(`SELECT coalesce(string_agg(text, ' '), '') AS t FROM zeusi.facts`)).rows[0]!.t;
-      assert.doesNotMatch(seen, /clientco-desk|northbank-watcher/);
+      assert.doesNotMatch(seen, /client-desk|northbank-watcher/);
       assert.match(seen, /quokka/);
     } finally {
       await e.db.exec('RESET ROLE');
@@ -370,12 +370,12 @@ test('hq-sync structured: header values are validated (enums, lengths, ISO times
     if ('record' in r && r.record.type === 'decision') assert.deepEqual([r.record.linkedRepo, r.record.linkedPr], [null, null], l);
   }
 
-  const n = (kind: string, body: string): HqNoteInput => ({ rel: `team/2026-11-16-${kind}.md`, scope: 'work', kind, body });
+  const n = (kind: string, body: string): HqNoteInput => ({ rel: `work/2026-11-16-${kind}.md`, scope: 'work', kind, body });
   const c = collectHqRecords([
     n('decision', M_FOCUS), // a fact in a decision note: invalid
     n('memory', D_GO), // a decision in a memory note: invalid
     n('journal', D_GO), // journal: never parsed
-    { rel: 'team/2026-11-16-decision.md', scope: 'personal', kind: 'decision', body: D_GO }, // never personal
+    { rel: 'work/2026-11-16-decision.md', scope: 'personal', kind: 'decision', body: D_GO }, // never personal
   ]);
   assert.equal(c.items.length, 0);
   assert.equal(c.counts.invalid, 2);
@@ -392,7 +392,7 @@ test('hq-sync structured (security review M1, M2): a far-future H2 is invalid; t
   const e = await fresh();
   try {
     const day = (kind: string, text: string) => `## 2026-11-16T00:00:00+01:00 ${OWNER}\nDecision: ${kind}\nSaid-at-precision: day\n\n${text}`;
-    e.stage('team/2026-11-16-decisions.md', rawNote({ project: 'team', kind: 'decision' }, [day('go', 'SYNTHETIC first same-day go'), day('stop', 'SYNTHETIC second same-day stop')]));
+    e.stage('work/2026-11-16-decisions.md', rawNote({ project: 'work', kind: 'decision' }, [day('go', 'SYNTHETIC first same-day go'), day('stop', 'SYNTHETIC second same-day stop')]));
     const first = await e.run();
     assert.equal(first.s.write.decisions_inserted, 2);
     assert.equal(first.s.write.conflict, 0);
@@ -408,7 +408,7 @@ test('hq-sync structured (security review M1, M2): a far-future H2 is invalid; t
 test('hq-sync structured dry run: preview prints the would-insert counts offline (no connection, zero writes), counts only', async () => {
   const e = await fresh();
   try {
-    seedTeam(e);
+    seedWork(e);
     assert.equal(e.filter().status, 'ok');
     const admitted: HqNoteInput[] = [];
     const r = await importVault({
@@ -432,7 +432,7 @@ test('hq-sync structured dry run: preview prints the would-insert counts offline
 
     // The CLI: offline (an unreadable service file: any connection attempt would fail), counts only.
     const cfg = join(e.dir, 'sources.toml');
-    writeFileSync(cfg, `[[source]]\nname = "hq-team"\nkind = "zeus_memory"\nscope = "work"\nroot = "${e.source}"\ninclude = ["team/*.md"]\nproject = "team"\n`);
+    writeFileSync(cfg, `[[source]]\nname = "hq-work"\nkind = "zeus_memory"\nscope = "work"\nroot = "${e.source}"\ninclude = ["work/*.md"]\nproject = "work"\n`);
     const env = { PATH: process.env['PATH'] ?? '/usr/bin:/bin', ZEUSI_TEST_NO_REAL_CREDS: '1', HOME: e.dir, PGSERVICEFILE: join(e.dir, 'missing.conf') };
     const cli = fileURLToPath(new URL('../src/cli.ts', import.meta.url));
     const d = spawnSync(process.execPath, [cli, 'ingest', 'hq-sync', '--dry-run', '--config', cfg], { cwd: e.dir, encoding: 'utf8', env, timeout: 20_000 });
@@ -456,17 +456,17 @@ test('hq-sync structured (#23 detector): a partial key in a headed HQ entry is w
   try {
     const headed = (t: string) => `## 2026-11-16T11:00:00+01:00 ${OWNER}\nDecision: go\nSaid-at-precision: minute\nApplies-to: deploy\n\nSYNTHETIC go, key ${t}`;
     // 1. Through the nightly filter: the entry is withheld before staging reaches the source folder.
-    e.stage('team/2026-11-16-decisions.md', rawNote({ project: 'team', kind: 'decision' }, [headed(PARTIAL), D_LOCK]));
+    e.stage('work/2026-11-16-decisions.md', rawNote({ project: 'work', kind: 'decision' }, [headed(PARTIAL), D_LOCK]));
     const f = e.filter();
     assert.equal(f.status, 'ok');
     assert.equal(f.counts.withheld_by_signal.credential, 1, 'the export filter counts it');
-    assert.ok(!readFileSync(join(e.source, 'team/2026-11-16-decisions.md'), 'utf8').includes(PARTIAL));
+    assert.ok(!readFileSync(join(e.source, 'work/2026-11-16-decisions.md'), 'utf8').includes(PARTIAL));
 
     // 2. Filter bypassed (a file written straight into the source folder): the importer redacts the
     //    note with the shared detector; the structured parser sees the marker and counts it secret.
     const memo = `## 2026-11-16T23:30:00+01:00 ${OWNER}\nType: focus\nSubject: synthetic-key\n\nSYNTHETIC focus with ${PARTIAL}`;
-    writeFileSync(join(e.source, 'team/2026-11-17-decisions.md'), rawNote({ project: 'team', kind: 'decision', date: '2026-11-17' }, [headed(PARTIAL)]));
-    writeFileSync(join(e.source, 'team/2026-11-17-memory.md'), rawNote({ project: 'team', kind: 'memory', date: '2026-11-17' }, [memo]));
+    writeFileSync(join(e.source, 'work/2026-11-17-decisions.md'), rawNote({ project: 'work', kind: 'decision', date: '2026-11-17' }, [headed(PARTIAL)]));
+    writeFileSync(join(e.source, 'work/2026-11-17-memory.md'), rawNote({ project: 'work', kind: 'memory', date: '2026-11-17' }, [memo]));
 
     // Dry run first: counts only, the secret entries counted, nothing written.
     const admitted: HqNoteInput[] = [];
@@ -489,7 +489,7 @@ test('hq-sync structured (#23 detector): a partial key in a headed HQ entry is w
     try {
       const r = await importVault({ db: e.db, config: e.config, mode: 'full', home: e.dir, profile: HQ_PROFILE, logPaths: false });
       assert.equal(r.status, 'ok');
-      s = await extractHqStructured(e.db, { mode: 'full', host: 'testhost' });
+      s = await extractHqStructured(e.db, { mode: 'full', host: 'mini' });
     } finally {
       await e.db.exec('RESET ROLE');
     }

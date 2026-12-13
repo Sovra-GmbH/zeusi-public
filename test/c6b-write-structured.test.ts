@@ -256,7 +256,7 @@ test('§7.6 C6b: a structured record and a link quarantined on the sealed route 
   assert.equal((await counts(f.db, t))['decisions'], 1);
 });
 
-test('the plain route of writeStructured / insertDecisionLinks is unchanged (the team-style plain rows; an off-list target still throws)', async () => {
+test('the plain route of writeStructured / insertDecisionLinks is unchanged (Sovra-style plain rows; an off-list target still throws)', async () => {
   const t = await newWorkspace(f, 'off');
   const r = await commitDocs(f, callerOf(t), [decisionLog(decisionEntry('plain words', { links: ['gh:Org/repo#9'] }))]);
   assert.equal(r.decisions, 1);

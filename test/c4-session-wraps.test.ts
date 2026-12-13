@@ -159,7 +159,7 @@ test('C4: revoke, client revoke, revokeAll and revokeTenant ("log out everywhere
   assert.deepEqual(ended.at(-1), { grantId: f.grant.grant_id, tenant: T1, reason: 'client_revoked' });
 });
 
-test('C4: team is refused (no session wrap for a team or legacy grant; the envelope refuses the tenant)', () => {
+test('C4: work is refused (no session wrap for a Sovra or legacy grant; the envelope refuses the tenant)', () => {
   const { store } = setup();
   assert.throws(() => store.createGrant({
     clientId: 'zc_x', subject: 'github:1', login: 'u', tenant: 'work', seal: (gid, at, rt) => sealSessionWraps(T1, gid, at, rt, DEK, 1),

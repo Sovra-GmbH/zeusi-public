@@ -13,18 +13,17 @@ import {
 import { parseEntry, parseStructuredBody } from '../src/importers/structured.ts';
 import { withheld } from '../src/mcp-wall.ts';
 import { callTool, mcpPost, mintStatic, serviceHome, signIn, startTenantHosted, toolJson, type TenantHarness } from './helpers/hosted-tenants.ts';
-import { plantTeam, tenantTestDb } from './helpers/tenant-fixture.ts';
-import { hasNonRoleOperatorAddress } from './helpers/owner-terms.ts';
+import { plantWork, tenantTestDb } from './helpers/tenant-fixture.ts';
 
 let db: Db;
 let h: TenantHarness;
-let teamRead: string;
+let workRead: string;
 
 before(async () => {
   db = await tenantTestDb({ writer: true });
-  await plantTeam(db);
+  await plantWork(db);
   const read = await mintStatic('read');
-  teamRead = read.token;
+  workRead = read.token;
   h = await startTenantHosted({
     db, home: serviceHome(), limits: { signupPerIp: 50, signupGlobal: 50 }, writer: 'on', tokensRows: [read.row],
     wsLimits: { preview: 50, commit: 50, sync: 50 }, hostedLimits: { perToken: 100_000, global: 100_000 },
@@ -107,11 +106,12 @@ test('personal, the same note through the import: its lock AND its standing mark
   assert.equal((await call(u.access, 'zeusi_onboarding_status'))['empty'], false);
 });
 
-test('the team path: zeusi_startup output keys are exactly the pre-fix set (no personal fields, no extra state)', async () => {
-  const st = await call(teamRead, 'zeusi_startup');
+test('Sovra path: zeusi_startup output keys are exactly the pre-fix set plus what_zeusi_is (no personal fields, no extra state)', async () => {
+  const st = await call(workRead, 'zeusi_startup');
+  // what_zeusi_is: the plain-English story on every startup result (docs/plans/2026-12-08-what-zeusi-is.md R4).
   assert.deepEqual(Object.keys(st).sort(), [
     'days', 'decisions', 'focus', 'generated_at', 'reminder', 'rules', 'rules_budget', 'rules_note', 'rules_remainder', 'rules_remainder_count',
-    'rules_served', 'rules_total', 'sources', 'withheld', ...(st['focus_message'] !== undefined ? ['focus_message'] : []),
+    'rules_served', 'rules_total', 'sources', 'what_zeusi_is', 'withheld', ...(st['focus_message'] !== undefined ? ['focus_message'] : []),
     ...(st['focus_older_same_subject'] !== undefined ? ['focus_older_same_subject'] : []), ...(st['rules_unlisted'] !== undefined ? ['rules_unlisted'] : []),
   ].sort());
 });
@@ -170,5 +170,5 @@ test('docs: the format is in zeusi://about (form B) and the site guide; no owner
   const step = site.slice(site.indexOf('<strong>Fill your memory.</strong>'), site.indexOf('</li>', site.indexOf('<strong>Fill your memory.</strong>')));
   for (const must of ['preview first', 'nothing is saved until you say yes', 'reconnect the Zeusi connector once', '## 2026-11-18T10:00:00+01:00 me',
     'Decision: go', 'Said-at-precision: minute', '"said_at_precision":"minute"', 'standing_locks: [1]']) assert.ok(step.includes(must), must);
-  for (const t of [site, about, WELCOME_MARKDOWN]) assert.equal(hasNonRoleOperatorAddress(t), false, 'no non-role operator address');
+  for (const t of [site, about, WELCOME_MARKDOWN]) assert.doesNotMatch(t, /OwnerFullName/i);
 });

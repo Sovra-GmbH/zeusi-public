@@ -63,7 +63,7 @@ export async function prove(db: Db): Promise<ProveReport> {
     const ext = await db.query<{ extversion: string }>(`SELECT extversion FROM pg_extension WHERE extname = 'vector'`);
     add('preflight: pgvector installed', ext.rows.length === 1, ext.rows[0] ? `vector ${ext.rows[0].extversion}` : 'missing');
 
-    // 1. Scope type has no Plankiva value and only the known scopes (0010 adds clientco, owner rule).
+    // 1. Scope type has no Plankiva value and only the known scopes (0010 adds client, the owner rule).
     const scopes = (
       await db.query<{ v: string }>(
         `SELECT enumlabel AS v FROM pg_enum e JOIN pg_type t ON t.oid = e.enumtypid
@@ -121,9 +121,9 @@ export async function prove(db: Db): Promise<ProveReport> {
       add(`invent=NO: reject ${label}`, r.ok, `SQLSTATE ${r.code}`);
     }
 
-    // 5. Wall: hard rules reject Plankiva rows (also inside the ClientCo folder, 0010); quarantine keeps uri + hash only.
+    // 5. Wall: hard rules reject Plankiva rows (also inside the CLIENT folder, 0010); quarantine keeps uri + hash only.
     for (const [label, uri] of [
-      ['plankiva file under the ClientCo folder', `vault:ClientCo/plankiva-${token}.md`],
+      ['plankiva file under the CLIENT folder', `vault:CLIENT/plankiva-${token}.md`],
       ['PlankivaVault path', `file:~/PlankivaVault/${token}.md`],
       ['plankiva in name', `vault:Work/notes/plankiva-${token}.md`],
     ] as const) {

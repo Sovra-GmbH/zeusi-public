@@ -1,4 +1,4 @@
-// `zeusi export-filter` (docs/hq-sync.md): the deterministic, offline source-side
+// `zeusi export-filter` (docs/zeus-hq-sync.md): the deterministic, offline source-side
 // filter for the nightly Zeus HQ export (HQ chat, project histories, journal, Zeus memory).
 //
 // Input: a staging dir `<in>/<project>/YYYY-MM-DD-<slug>.md` written by the HQ routine.
@@ -18,7 +18,7 @@
 // builds its rows (note row + chunkMarkdown chunks) against the Plankiva-class wall plus the
 // extra signals. Any hit removes every file this run wrote and the run is refused.
 //
-// ClientCo and Northbank content is NOT filtered here (owner rule). The soft wall rules
+// CLIENT and Northbank content is NOT filtered here (the owner rule). The soft wall rules
 // (account numbers, IBAN; currency and P&L lines were lifted by 0011) are not applied here either: they still
 // quarantine at ingest. The report's "ingest preview" counts how often they would fire.
 //
@@ -28,7 +28,7 @@ import { closeSync, constants, fstatSync, lstatSync, mkdirSync, openSync, readdi
 import { basename, dirname, join, resolve, sep } from 'node:path';
 import { chunkMarkdown } from './chunking.ts';
 import { HQ_FILE_RE, HQ_PROJECT_RE, hqFormatProblem } from './importers/profile.ts';
-import { MAX_FILE_BYTES, splitNote, wikilinks } from './importers/vault.ts';
+import { MAX_FILE_BYTES, noteLinks, splitNote } from './importers/vault.ts';
 import { strictCredentialSignal as credentialSignal } from './secrets.ts';
 import { mentionsProtectedName, sourcePathGate } from './sources.ts';
 import { PROTECTED_VARIANTS_REGEX, PROTECTED_SPELLING_REGEX, compileWall, pctDecode, seedWall, wallNorm, WALL_UNDECODED_TERM, type Row, type Wall } from './wall.ts';
@@ -56,18 +56,18 @@ export class ExportFilterUnsafeError extends ExportFilterError {
 // ---------------------------------------------------------------------------
 // Signals
 
-/** The hard Plankiva regex rules of 0010 (spelling) and 0011 ("Plankiva" variants). */
-const PLANKIVA_REGEXES: readonly string[] = [PROTECTED_SPELLING_REGEX, PROTECTED_VARIANTS_REGEX];
+/** The hard Plankiva regex rules of 0010 (spelling) and 0011 ("Plaankiva" variants). */
+const PROTECTED_SPELLING_REGEXES: readonly string[] = [PROTECTED_SPELLING_REGEX, PROTECTED_VARIANTS_REGEX];
 
 /**
  * The wall restricted to its Plankiva class: every rule whose normalised pattern names
  * plankiva (path / lane / repo globs, the tag rule, the term rule), the hard Plankiva
- * regex rules (0010 separators / leetspeak, 0011 "Plankiva" and its variants), plus the
+ * regex rules (0010 separators / leetspeak, 0011 "Plaankiva" and its variants), plus the
  * hard undecoded-percent-escape rule. Built from the wall's own rules (default: the seed
  * rules), compiled by the wall's own compiler: same normalisation, decoding and matching.
  */
 export function plankivaWall(base: Wall = seedWall()): Wall {
-  const rules = base.rules.filter((r) => r.hard && (wallNorm(r.pattern).includes('plankiva') || PLANKIVA_REGEXES.includes(r.pattern) || r.pattern === WALL_UNDECODED_TERM));
+  const rules = base.rules.filter((r) => r.hard && (wallNorm(r.pattern).includes('plankiva') || PROTECTED_SPELLING_REGEXES.includes(r.pattern) || r.pattern === WALL_UNDECODED_TERM));
   if (!rules.some((r) => r.kind === 'term') || !rules.some((r) => r.kind === 'tag')) {
     throw new ExportFilterError('the wall has no Plankiva term/tag rule; refusing to filter');
   }
@@ -279,7 +279,7 @@ function decodeUtf8(b: Buffer): string | null {
 /** Rows exactly as the importer builds them (HQ profile), for the gate and the preview. */
 function importerRows(rel: string, text: string): { note: Row; chunks: Row[] } {
   const { fm, body } = splitNote(text);
-  const links = wikilinks(...Object.values(fm ?? {}).flat(), body);
+  const links = noteLinks(fm, body);
   const title = typeof fm?.['title'] === 'string' && fm['title'].trim() !== '' ? fm['title'].trim() : basename(rel, '.md');
   const uri = `hq:${rel}`;
   const note: Row = { vault_path: uri, title, body, frontmatter: { ...(fm ?? {}), links }, scope: 'work', source_kind: 'zeus_memory', source_uri: uri };

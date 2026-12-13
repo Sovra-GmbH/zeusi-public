@@ -17,8 +17,8 @@
 //   3. note `status:` not exactly locked / lock               -> skip  note_status
 //   4. one-off, time-bound or instance-specific wording       -> skip  one_off:<class>
 //      (ONE_OFF_PATTERNS: dated, timebox, pr_or_merge, event, go, open, staging, scoped_to_now,
-//      sequence, specific (IPs, ids of 4+ digits, decimals, amounts), cross_scope (names ClientCo:
-//      ClientCo work stays in scope clientco))
+//      sequence, specific (IPs, ids of 4+ digits, decimals, amounts), cross_scope (names CLIENT:
+//      CLIENT work stays in scope client))
 //   5. durable wording (DURABLE_PATTERNS)                     -> PROMOTE durable:<signal>
 //   6. otherwise                                              -> skip  no_standing_signal
 
@@ -34,7 +34,7 @@ import { mentionsProtectedName } from './sources.ts';
 
 /** Folders whose locks are classified (the vault-northbank-product source, src/importers/vault.ts). */
 export const CLASSIFY_PREFIXES: readonly string[] = PRODUCT_PATH_PREFIXES;
-/** Folder walked for the lifecycle (so a supersession from any Work note is seen). */
+/** Folder walked for the lifecycle (so a supersession from any Sovra note is seen). */
 export const LIFECYCLE_ROOT_PREFIX = 'Work/';
 /** Note statuses whose locks may be promoted (exact, case-insensitive, trimmed). */
 export const PROMOTABLE_NOTE_STATUSES: readonly string[] = ['locked', 'lock'];
@@ -114,7 +114,7 @@ export interface ClassifyResult {
   plan: Map<string, { sha256: string; ords: number[] }>;
 }
 
-const safe = (s: string) => (mentionsProtectedName(s) ? WITHHELD_TEXT : redactSecrets(s).text);
+const safe = (s: string) => (/plankiva/i.test(s) || mentionsProtectedName(s) ? WITHHELD_TEXT : redactSecrets(s).text);
 const inPrefixes = (p: string) => CLASSIFY_PREFIXES.some((x) => p.startsWith(x));
 
 /** Offline classification of the Northbank locks under <root> (the preview; nothing is written). */

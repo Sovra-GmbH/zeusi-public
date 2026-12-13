@@ -11,7 +11,7 @@ import { dirname, join, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import type { Db } from '../src/db.ts';
 import { encryptStatusAll, formatEncryptStatusAll, runEncryptStatusAll } from '../src/encrypt-status.ts';
-import { WORKSPACE_WRITE_TOOL_NAMES } from '../src/mcp-server.ts';
+import { WORKSPACE_WRITE_TOOL_NAMES, LISTED_WORKSPACE_WRITE_TOOL_NAMES } from '../src/mcp-server.ts';
 import { OVERLAY_STEP_FROM, OVERLAY_STEP_TO, OVERLAY_STEPS, TenantDirectory, type EncState } from '../src/tenants.ts';
 import { safeMkdtemp } from './helpers/safe-tmp.ts';
 import { dcrClient, LIST, mcpPost, serviceHome, startTenantHosted } from './helpers/hosted-tenants.ts';
@@ -252,9 +252,9 @@ test('§7 item 18: with bornEncrypted no provision writes off (born on); without
   assert.equal(await state(await provision(dir)), 'off');
 });
 
-test('tenant isolation: WORKSPACE_WRITE_TOOL_NAMES is exactly preview, commit and sync; on a flag-on server a personal write grant\'s tools/list differs from a read grant\'s by exactly those three', async () => {
+test('tenant isolation: WORKSPACE_WRITE_TOOL_NAMES is preview, commit, sync, upload and vault_upsert; tools/list differs from a read grant by the four public write tools (vault_upsert stays callable but unlisted)', async () => {
   // Mutant: add a tool name (to the list or as a new write tool on the grant) -> red.
-  assert.deepEqual([...WORKSPACE_WRITE_TOOL_NAMES], ['zeusi_import_preview', 'zeusi_import_commit', 'zeusi_sync_batch']);
+  assert.deepEqual([...WORKSPACE_WRITE_TOOL_NAMES], ['zeusi_import_preview', 'zeusi_import_commit', 'zeusi_sync_batch', 'zeusi_import_upload', 'zeusi_vault_upsert']);
   const hdb = await tenantTestDb({ writer: true });
   const h = await startTenantHosted({ db: hdb, home: serviceHome(), writer: 'on', flagOn: { newDek: () => Buffer.alloc(32, 0x5a) }, routerCacheMs: 0 });
   try {
@@ -266,7 +266,8 @@ test('tenant isolation: WORKSPACE_WRITE_TOOL_NAMES is exactly preview, commit an
     const tools = async (tok: string) => ((JSON.parse((await mcpPost(h.port, tok, LIST)).body) as { result: { tools: Array<{ name: string }> } }).result.tools).map((x) => x.name);
     const w = await tools(write);
     const r = await tools(read);
-    assert.deepEqual(w.filter((x) => !r.includes(x)).sort(), [...WORKSPACE_WRITE_TOOL_NAMES].sort());
+    assert.deepEqual(w.filter((x) => !r.includes(x)).sort(), [...LISTED_WORKSPACE_WRITE_TOOL_NAMES].sort());
+    assert.equal(w.includes('zeusi_vault_upsert'), false);
     assert.deepEqual(r.filter((x) => !w.includes(x)), []);
   } finally {
     await h.close();

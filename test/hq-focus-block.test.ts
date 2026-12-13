@@ -1,4 +1,4 @@
-// Session-start gaps U6 (docs/plans/2026-11-18-session-start-gaps-plan.md; docs/hq-sync.md
+// Session-start gaps U6 (docs/plans/2026-11-18-session-start-gaps-plan.md; docs/zeus-hq-sync.md
 // "Typed Focus block"): the Focus block the HQ floor sync must emit (the step 8b memory header,
 // Type: focus + Subject) runs the whole nightly path (staging -> export-filter -> importVault
 // (HQ_PROFILE) -> extractHqStructured) into facts kind state and shows in zeusi_startup focus,
@@ -24,7 +24,7 @@ import { parseEntry } from '../src/importers/structured.ts';
 import { createMcpState, createZeusiMcpServer, FOCUS_READ_FACTOR, STARTUP_CAPS, type McpDeps } from '../src/mcp-server.ts';
 import { safeMkdtemp } from './helpers/safe-tmp.ts';
 
-const FIX = fileURLToPath(new URL('./fixtures/hq-focus-block/team/', import.meta.url));
+const FIX = fileURLToPath(new URL('./fixtures/hq-focus-block/work/', import.meta.url));
 const DAY1 = '2026-11-16-memory.md';
 const DAY2 = '2026-11-17-memory.md';
 const SHA = 'ef'.repeat(32);
@@ -53,24 +53,24 @@ test('Focus block end to end: export-filter -> ingest hq-sync -> facts state -> 
   const dir = safeMkdtemp(join(tmpdir(), 'zeusi-focus-block-'));
   const staging = join(dir, 'staging');
   const source = join(dir, 'zeus-hq');
-  mkdirSync(join(staging, 'team'), { recursive: true });
-  mkdirSync(join(source, 'team'), { recursive: true });
+  mkdirSync(join(staging, 'work'), { recursive: true });
+  mkdirSync(join(source, 'work'), { recursive: true });
   const db = await pgliteDb();
   try {
     await migrate(db);
     const run = (await db.query<{ id: number }>(`INSERT INTO zeusi.ingest_runs (importer, host, mode) VALUES ('test', 'mini', 'manual') RETURNING id::int AS id`)).rows[0]!.id;
     await db.query(`INSERT INTO zeusi.people (handle, display_name, kind, org, scope, source_kind, source_uri, source_ts, source_sha256, ingest_run_id)
                     VALUES ('synthetic-owner', 'Synthetic Owner', 'human', 'work', 'work', 'manual', 'manual:people/synthetic-owner', now(), decode($1, 'hex'), $2)`, [SHA, run]);
-    const cfg = validateSources(parseToml(`[[source]]\nname = "hq-team"\nkind = "zeus_memory"\nscope = "work"\nroot = "${source}"\ninclude = ["team/*.md"]\nproject = "team"\n`), seedWall(), { home: dir });
-    for (const f of [DAY1, DAY2]) copyFileSync(join(FIX, f), join(staging, 'team', f));
-    const filtered = runExportFilter({ inDir: staging, outDir: source, projects: ['team'] });
+    const cfg = validateSources(parseToml(`[[source]]\nname = "hq-work"\nkind = "zeus_memory"\nscope = "work"\nroot = "${source}"\ninclude = ["work/*.md"]\nproject = "work"\n`), seedWall(), { home: dir });
+    for (const f of [DAY1, DAY2]) copyFileSync(join(FIX, f), join(staging, 'work', f));
+    const filtered = runExportFilter({ inDir: staging, outDir: source, projects: ['work'] });
     assert.equal(filtered.status, 'ok', filtered.error ?? '');
     await db.exec('SET ROLE zeusi_mini_ingest');
     let s;
     try {
       const notes = await importVault({ db, config: cfg, mode: 'full', home: dir, profile: HQ_PROFILE, logPaths: false });
       assert.equal(notes.status, 'ok', notes.error ?? '');
-      s = await extractHqStructured(db, { mode: notes.mode, host: 'testhost' });
+      s = await extractHqStructured(db, { mode: notes.mode, host: 'mini' });
     } finally {
       await db.exec('RESET ROLE');
     }
@@ -101,7 +101,7 @@ test('Focus block end to end: export-filter -> ingest hq-sync -> facts state -> 
       ], 'newest first, one per subject');
       assert.equal(j.focus_older_same_subject, 1, 'the day-1 numbat focus is counted, not served as current');
       assert.ok(!('focus_message' in j));
-      for (const f of j.focus) assert.match(f.source_uri, /^hq:team\/entry\/[0-9a-f]{16}$/);
+      for (const f of j.focus) assert.match(f.source_uri, /^hq:work\/entry\/[0-9a-f]{16}$/);
       assert.ok(!JSON.stringify(j).includes('without a header block'), 'free text never becomes focus');
     } finally {
       await client.close();

@@ -5,6 +5,8 @@
 //   * MCP resource zeusi://about aboutMarkdown(canWrite) (src/mcp-prompts.ts);
 //   * zeusi_search `about` list  aboutSections(canWrite), matched lexically in Postgres (searchAbout),
 //                                code-shipped: no database row is written for it.
+//   * the plain-English story    WHAT_ZEUSI_IS (below): also zeusi_startup's what_zeusi_is field and the
+//                                dashboard's first-run intro (docs/plans/2026-12-08-what-zeusi-is.md).
 //
 // F4 (live finding 17 Nov 2026): every served copy describes only the tools THIS connection can
 // call. canWrite is true only when zeusi_log_decision is registered (a non-read token class AND a
@@ -42,9 +44,111 @@ export const ICON_PNG_PATH = '/favicon.png';
 export const ICON_SVG_PATH = '/favicon.svg';
 export const ICON_PNG_URL = `${MCP_ORIGIN}${ICON_PNG_PATH}`;
 export const ICON_SVG_URL = `${MCP_ORIGIN}${ICON_SVG_PATH}`;
-/** Same 512 PNG, served by the public site (Vercel). */
+/** Same 512 PNG and the wordmark SVG, served by the public site (Vercel). */
 export const SITE_ICON_PNG_PATH = '/logo-512.png';
 export const SITE_ICON_PNG_URL = `${SITE_URL}${SITE_ICON_PNG_PATH}`;
+export const SITE_ICON_SVG_PATH = '/logo.svg';
+export const SITE_ICON_SVG_URL = `${SITE_URL}${SITE_ICON_SVG_PATH}`;
+
+/** Unauthenticated Glama ownership claim (GET /.well-known/glama.json on the MCP origin). Public token; Glama re-checks daily. */
+export const GLAMA_CLAIM_PATH = '/.well-known/glama.json';
+export const GLAMA_CLAIM_BODY = `{
+  "$schema": "https://glama.ai/mcp/schemas/connector.json",
+  "claim": "glama_claim_cmsvQY7PtE8pqTege_FJjFFjX7Mg5w2r"
+}
+`;
+
+// ---------------------------------------------------------------------------
+// What Zeusi is (docs/plans/2026-12-08-what-zeusi-is.md). The ONE plain-English story of what Zeusi is and why, for
+// the person at the keyboard. Every surface derives from WHAT_ZEUSI_IS; nothing restates it:
+//
+//   * MCP `instructions`           whatZeusiIsLines(), after the every-session steps, before "First run" (src/mcp-server.ts
+//                                  mcpInstructions: a client may pass on only the first 2,048 characters);
+//   * zeusi://about (both kinds)   whatZeusiIsSection(), the first section (Sovra) or the one after the welcome (personal);
+//   * zeusi_search `about`         the same section (aboutSections, personalAboutSections);
+//   * zeusi_startup                the field what_zeusi_is = whatZeusiIsJson(), through the output wall;
+//   * the dashboard's intro        introPanels(): the story's sentences by number (src/dashboard-pages.ts shellPage).
+//
+// invent=NO: every sentence is true on every connection (Sovra or personal, read or write, writes on or off); the
+// plan's KTD2 table names the code behind each one. No security, privacy or encryption claim, and no claim that a
+// secret is always caught (the secret check is shape-based). No name. test/what-zeusi-is.test.ts pins it, and
+// test/site.test.ts checks it as served copy (test/helpers/overclaim.ts serverCopy).
+// It opens with the why (the problem, then the answer). It says "every assistant connected to it", never "every
+// assistant you connect" or "every AI you use": a Sovra member picks a workspace per connection, and an AI app that
+// cannot connect cannot read it.
+
+export const WHAT_ZEUSI_IS_HEADING = 'What Zeusi is';
+/** The about section (and cite fragment) that carries the story: zeusi://about#what-zeusi-is. */
+export const WHAT_ZEUSI_IS_SLUG = 'what-zeusi-is';
+/** What Zeusi is and why, in 8 short sentences for a non-technical reader, the why first. The only copy of the story. */
+export const WHAT_ZEUSI_IS =
+  'Each AI assistant keeps its own memory, so you end up explaining the same things to every one of them. '
+  + 'Zeusi is one shared memory and rulebook for your AI assistants, so you can stop repeating yourself. '
+  + 'Every assistant connected to it reads the same standing rules, locks, decisions, current focus and notes, whichever AI model it runs on. '
+  + 'Each item keeps its source, and Zeusi records every import and sync, and who decided what and when. '
+  + 'Some areas are walled off: Zeusi never hands a walled item to your assistant, and only counts how many it held back. '
+  + 'Zeusi asks your assistant to check it before each task and to follow the binding rules instead of guessing. '
+  + 'If Zeusi has nothing on a question, it says so instead of making something up. '
+  + 'A decision on record is context, not permission: anything that needs approval still needs a fresh, explicit yes.';
+/** What the model does with the story. Served next to it on every MCP surface. */
+export const WHAT_ZEUSI_IS_USE =
+  'If the user asks what Zeusi is, or on first connect when nothing else is known, give the user the "What Zeusi is" text, '
+  + 'as it is or in your own words, and do not add claims that are not in it.';
+
+/** The story's sentences, in order: split from WHAT_ZEUSI_IS, never typed a second time. */
+export function storySentences(text: string = WHAT_ZEUSI_IS): string[] {
+  return text.split(/(?<=[.!?])\s+/);
+}
+
+/** The about section with the story and the use line (Sovra and personal alike). */
+export function whatZeusiIsSection(): AboutSection {
+  return { slug: WHAT_ZEUSI_IS_SLUG, heading: WHAT_ZEUSI_IS_HEADING, body: `${WHAT_ZEUSI_IS}\n\n${WHAT_ZEUSI_IS_USE}` };
+}
+
+/** The story as the MCP instructions carry it: the labelled text, then the use line. */
+export function whatZeusiIsLines(): [string, string] {
+  return [`${WHAT_ZEUSI_IS_HEADING}, for the user: ${WHAT_ZEUSI_IS}`, WHAT_ZEUSI_IS_USE];
+}
+
+/** zeusi_startup's what_zeusi_is field. */
+export interface WhatZeusiIsJson {
+  text: string;
+  use: string;
+  source_uri: string;
+  source_ts: string;
+  cite: string;
+}
+
+/** The startup field, cited like an about entry (src/mcp-server.ts serves it through the output wall). */
+export function whatZeusiIsJson(): WhatZeusiIsJson {
+  const uri = `${ABOUT_URI}#${WHAT_ZEUSI_IS_SLUG}`;
+  return { text: WHAT_ZEUSI_IS, use: WHAT_ZEUSI_IS_USE, source_uri: uri, source_ts: ABOUT_SOURCE_TS, cite: `${uri} @ ${ABOUT_SOURCE_TS}` };
+}
+
+/**
+ * The dashboard's first-run intro (plan KTD1, KTD4): three panels made of the story's sentences by number (0-based),
+ * then the connect step. The first panel carries the why: the problem, the answer, and that every assistant connected
+ * to it reads the same memory. test/what-zeusi-is.test.ts pins that the three use every sentence exactly once, in order.
+ */
+export const INTRO_PANELS: ReadonlyArray<{ id: string; heading: string; sentences: readonly number[] }> = [
+  { id: 'what', heading: WHAT_ZEUSI_IS_HEADING, sentences: [0, 1, 2] },
+  { id: 'for-you', heading: 'What it does for you', sentences: [3, 4] },
+  { id: 'assistants', heading: 'How your AI assistants use it', sentences: [5, 6, 7] },
+];
+/** The intro's last panel: the next step, the server address, and the site's connect section with the steps for each app. */
+export const INTRO_CONNECT = {
+  heading: 'Next step: connect an assistant',
+  text: 'In each AI app you use, add Zeusi as a connector with this server address, then sign in with GitHub.',
+  url: MCP_URL,
+  linkLabel: 'Steps for your app',
+  href: `${SITE_URL}/#connect`,
+} as const;
+
+/** The intro's story panels as the dashboard shell renders them. */
+export function introPanels(): Array<{ id: string; heading: string; lines: string[] }> {
+  const s = storySentences();
+  return INTRO_PANELS.map((p) => ({ id: p.id, heading: p.heading, lines: p.sentences.map((i) => s[i]!) }));
+}
 
 // ---------------------------------------------------------------------------
 // Welcome (personal workspaces; docs/plans/2026-11-18-tenant-session-reset-first-run-plan.md U3, KTD8).
@@ -68,9 +172,9 @@ export const WELCOME_DOES: readonly string[] = [
 ];
 export const WELCOME_OWN_HEADING = 'Your own workspace';
 // Says only what the tenant router enforces (src/tenants.ts: a grant is bound to one workspace, its session can
-// read only that schema). It never claims operator blindness. With ZEUSI_WORKSPACE_ENCRYPTION=on, a new personal
-// workspace is born encrypted (src/mcp.ts tenantSignupSetup, src/tenants.ts provision): whoever holds the admin
-// database login cannot read its sealed content, but can still
+// read only that schema). It never claims operator blindness. With ZEUSI_WORKSPACE_ENCRYPTION=on (production since
+// Fly release v32, 2026-11-20) a new personal workspace is born encrypted (src/mcp.ts tenantSignupSetup,
+// src/tenants.ts provision): whoever holds the admin database login cannot read its sealed content, but can still
 // see its metadata (that it exists, row counts, sizes, times); a workspace in `off` or `enrolled` stays readable by
 // that login. Nothing is end-to-end encrypted: the server decrypts while you are signed in. The welcome is served
 // for EVERY personal workspace whatever its state (and on a self-hosted server with the flag off), so it carries no
@@ -124,9 +228,10 @@ export const DECISION_EXAMPLE_JSONL =
 /** How a rule comes about (one paragraph). */
 export const RULES_HOWTO =
   'A rule comes from a note: list it under `locks:` in the note\'s front matter and mark it standing with `standing_locks:` (the 1-based number of the lock); '
-  + 'a standing lock is served at every session start. The import of a markdown note (zeusi_import_preview, then zeusi_import_commit) and the nightly sync '
+  + 'a standing lock is served at every session start. The import of a markdown note (zeusi_import_preview, then zeusi_import_commit; also when it comes through zeusi_import_upload) and the nightly sync '
   + '(a note in the export layout, path <project>/YYYY-MM-DD-<slug>.md) both keep `locks:` and `standing_locks:`. The import drops a `standing_locks:` that is not a list of '
   + 'lock numbers of that same note, and a note whose front matter trips the safety filter is not imported at all. '
+  + 'An imported note\'s folder never makes its locks standing; only the marker does. '
   + 'A lock without the marker is still returned by zeusi_context_for_task when a task matches it.';
 /**
  * A personal workspace that does not know its person `me` yet (made before src/tenants.ts personIn, and
@@ -156,13 +261,15 @@ export const DECISION_FORMAT =
 
 /** Own-workspace write tools, described for a personal connection that can use them (KTD9). */
 export const WORKSPACE_WRITE_ABOUT: ReadonlyArray<{ name: string; summary: string }> = [
-  { name: 'zeusi_import_preview', summary: 'step 1 of filling your memory: a dry run on pasted notes, a decision log or a chat export; shows counts and what would be saved; nothing is saved.' },
+  { name: 'zeusi_import_upload', summary: 'for many notes: your assistant sends them in parts, each note keeping its folder, through the same safety filters; nothing is saved until you approve the preview of the whole upload.' },
+  { name: 'zeusi_import_preview', summary: 'step 1 of filling your memory: a dry run on pasted notes, a decision log, a chat export or an upload; shows counts and what would be saved; nothing is saved.' },
   { name: 'zeusi_import_commit', summary: 'step 2: saves exactly the preview you approved into your own workspace, once.' },
   { name: 'zeusi_sync_batch', summary: 'for a nightly routine you set up: adds or updates notes in your own workspace and removes the ones that are gone, through the same safety filters.' },
+  { name: 'zeusi_vault_upsert', summary: 'for a routine you set up to keep a notes vault in step with your workspace: adds or updates notes (each keeping its folder) and removes the ones that are gone, through the same safety filters as an upload, with no preview step.' },
 ];
 /** The personal write line (replaces NO_WRITE_LINE when filling is available). */
 export const PERSONAL_WRITE_LINE =
-  'Writing goes only into your own workspace, and only after a preview you approve. Logging decisions in the shared workspace is not available on this connection.';
+  'Writing goes only into your own workspace. Filling your memory (zeusi_import_commit) is only after a preview you approve. A nightly sync you set up (zeusi_sync_batch) adds, updates and removes the listed notes with no preview step. Logging Sovra decisions is not available on this connection.';
 export const SERVER_LINE = `Server: ${MCP_URL}`;
 
 /** The welcome as markdown (zeusi://about of a personal workspace; zeusi_startup `welcome` when empty). */
@@ -187,7 +294,7 @@ export const WORKSPACE_UNAVAILABLE =
   + `Retry in a minute. If it keeps failing, reconnect the Zeusi connector (server ${MCP_URL}) and sign in with GitHub again.`;
 
 /** Date of the last change to this text (ISO 8601 with offset). Bump it when the wording changes. */
-export const ABOUT_SOURCE_TS = '2026-11-18T12:30:00+01:00';
+export const ABOUT_SOURCE_TS = '2026-12-08T00:00:00+01:00';
 
 /**
  * Where rules, facts and focus come from (lock-lifecycle addendum K6). Said plainly on every
@@ -254,19 +361,25 @@ export const CONTEXT_NOT_PERMISSION =
   + 'they are not an approval or a GO to act now. Anything that needs the owner\'s approval still needs the owner\'s current, explicit approval.';
 
 function toolLines(canWrite: boolean): string {
-  return Object.entries(ABOUT_TOOLS).filter(([, t]) => canWrite || t.cls !== 'write').map(([name, t]) => {
-    const alias = t.aliases.length ? ` (alias${t.aliases.length > 1 ? 'es' : ''}: ${t.aliases.join(', ')})` : '';
-    return `- ${name}${alias}, ${t.cls === 'write' ? 'write, opt-in' : t.cls === 'local' ? 'local' : 'read-only'}: ${t.summary}`;
-  }).join('\n');
+  const tools = Object.entries(ABOUT_TOOLS).filter(([, t]) => canWrite || t.cls !== 'write');
+  const lines = tools.map(([name, t]) =>
+    `- ${name}, ${t.cls === 'write' ? 'write, opt-in' : t.cls === 'local' ? 'local' : 'read-only'}: ${t.summary}`).join('\n');
+  const aliases = tools.flatMap(([, t]) => t.aliases);
+  const short = aliases.length
+    ? `\nShort names still work as calls (they are not listed separately): ${aliases.join(', ')}.`
+    : '';
+  return `${lines}${short}`;
 }
 
 /** The about sections for a connection (F4: the write tool is named only when canWrite). */
 export function aboutSections(canWrite: boolean): readonly AboutSection[] {
   return [
+    // The plain-English story first (src/about.ts WHAT_ZEUSI_IS); the overview below keeps its words for the assistant.
+    whatZeusiIsSection(),
     {
-      slug: 'what-zeusi-is', heading: 'What Zeusi is',
+      slug: 'what-it-holds', heading: 'What it holds',
       body: 'Zeusi is a shared, model-agnostic memory for decisions, digs, parked items and locks, named after a cat. '
-        + 'It holds the team\'s standing rules, current focus, the owner\'s decisions (go, lock, ruling, stop, park) and notes. '
+        + 'It holds Sovra\'s standing rules, current focus, the owner\'s decisions (go, lock, ruling, stop, park) and notes. '
         + 'Every item carries the source it came from (source_uri and source_ts), so an answer can be checked.',
     },
     {
@@ -295,7 +408,7 @@ export function aboutSections(canWrite: boolean): readonly AboutSection[] {
         + (canWrite
           ? 'Writing is opt-in: zeusi_log_decision exists only on a connector whose operator configured a write service, '
           : 'Writing is opt-in and exists only on a connector whose operator configured a write service (this one has none), ')
-        + 'and connectors that sign in with OAuth (claude.ai, Claude Desktop) are always read-only. '
+        + 'and a connector that signs in with OAuth to this Sovra workspace (claude.ai, Claude Desktop or any other OAuth client) is always read-only. '
         + 'invent=NO: never invent a decision, person, timestamp, quote or GO; log only what the owner actually said, with its real source.',
     },
     {
@@ -326,8 +439,8 @@ export function aboutSections(canWrite: boolean): readonly AboutSection[] {
 }
 
 /**
- * The about sections of a PERSONAL workspace (read-only; never the shared-workspace description): the welcome,
- * then the tools, decisions-are-context and how-to-cite sections shared with the shared workspace.
+ * The about sections of a PERSONAL workspace (read-only; never Sovra's description): the welcome, the story
+ * (WHAT_ZEUSI_IS), then the tools, decisions-are-context and how-to-cite sections shared with Sovra.
  */
 export function personalAboutSections(canFill = false): readonly AboutSection[] {
   const shared = new Map(aboutSections(false).map((s) => [s.slug, s]));
@@ -335,6 +448,7 @@ export function personalAboutSections(canFill = false): readonly AboutSection[] 
   return [
     // The heading carries the words of "What can Zeusi do?" / "what is zeusi" (lexical match, KTD3).
     { slug: 'hello', heading: `${WELCOME_GREETING.replace(/\.$/, '')}: what Zeusi is and what it can do`, body: WELCOME_INTRO },
+    whatZeusiIsSection(),
     { slug: 'what-i-do', heading: WELCOME_DOES_HEADING, body: WELCOME_DOES.map((l) => `- ${l}`).join('\n') },
     { slug: 'your-workspace', heading: WELCOME_OWN_HEADING, body: WELCOME_OWN },
     { slug: 'never-store', heading: WELCOME_NEVER_HEADING, body: WELCOME_NEVER },
@@ -353,10 +467,10 @@ export function personalAboutSections(canFill = false): readonly AboutSection[] 
 export const ABOUT_SECTIONS: readonly AboutSection[] = aboutSections(true);
 
 /** The full text served as the zeusi://about resource (text/markdown) for a connection. */
-export function aboutMarkdown(canWrite: boolean, workspace: 'team' | 'personal' = 'team', canFill = false): string {
+export function aboutMarkdown(canWrite: boolean, workspace: 'work' | 'personal' = 'work', canFill = false): string {
   if (workspace === 'personal') {
-    // The welcome first, then the reference sections (tools, context-not-permission, citing).
-    const ref = personalAboutSections(canFill).filter((s) => ['how-rules-come-about', 'decision-format', 'tools', 'decisions-are-context', 'how-to-cite'].includes(s.slug));
+    // The welcome first, then the story (WHAT_ZEUSI_IS) and the reference sections (tools, context-not-permission, citing).
+    const ref = personalAboutSections(canFill).filter((s) => [WHAT_ZEUSI_IS_SLUG, 'how-rules-come-about', 'decision-format', 'tools', 'decisions-are-context', 'how-to-cite'].includes(s.slug));
     return [
       welcomeMarkdown(fillMemoryLine(canFill)), '',
       ...ref.flatMap((s) => [`## ${s.heading}`, '', s.body, '']),
@@ -377,7 +491,7 @@ export const ABOUT_MARKDOWN: string = aboutMarkdown(true);
 /** Compact form prepended to the MCP instructions (kept short: clients show it to the model on every session). */
 export const ABOUT_SUMMARY: string =
   'Zeusi is a shared, model-agnostic memory for decisions, digs, parked items and locks (named after a cat): '
-  + 'the team\'s standing rules, current focus, the owner\'s decisions and notes, each with its source. '
+  + 'Sovra\'s standing rules, current focus, the owner\'s decisions and notes, each with its source. '
   + 'A decision is context, not permission. '
   + `Read-only by default; invent=NO. Full description: resource ${ABOUT_URI} (or zeusi_search "what is zeusi").`;
 

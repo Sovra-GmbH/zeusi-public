@@ -6,14 +6,14 @@ import { test, before, after } from 'node:test';
 import assert from 'node:assert/strict';
 import type { Db } from '../src/db.ts';
 import { dcrClient, serviceHome, signIn, startTenantHosted, toConsent, type TenantHarness } from './helpers/hosted-tenants.ts';
-import { asOwner, plantTeam, tenantTestDb } from './helpers/tenant-fixture.ts';
+import { asOwner, plantWork, tenantTestDb } from './helpers/tenant-fixture.ts';
 
 let db: Db;
 let home: string;
 
 before(async () => {
   db = await tenantTestDb();
-  await plantTeam(db);
+  await plantWork(db);
   home = serviceHome();
 });
 after(async () => db.close());

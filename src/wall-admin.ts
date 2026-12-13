@@ -20,7 +20,7 @@ export interface ReportRow {
   content_sha256: string | null;
 }
 
-/** Quarantined items by uri and rule id (weekly digest for the operator). */
+/** Quarantined items by uri and rule id (weekly digest for the owner). */
 export async function wallReport(db: Db, opts: { sinceDays?: number } = {}): Promise<ReportRow[]> {
   const r = await db.query<ReportRow>(
     `SELECT q.id::int AS id, q.detected_at, q.source_kind::text AS source_kind, q.source_uri, q.target_table,
@@ -82,7 +82,7 @@ export async function wallAllow(db: Db, sourceUri: string, contentSha256Hex: str
   if (rule.hard) throw new WallAdminError(`refused: rule ${rid} (${rule.kind}) is hard and cannot be allowed`);
 
   const priv = await db.query<{ ok: boolean }>(`SELECT has_table_privilege('zeusi.wall_allow', 'INSERT') AS ok`);
-  if (!priv.rows[0]?.ok) throw new WallAdminError('refused: wall allow is owner-only (connect with the owner URL; the operator runs this)');
+  if (!priv.rows[0]?.ok) throw new WallAdminError('refused: wall allow is owner-only (connect with the owner URL; the owner runs this)');
 
   await db.query(
     `INSERT INTO zeusi.wall_allow (source_uri, content_sha256, rule_id) VALUES ($1, decode($2, 'hex'), $3)

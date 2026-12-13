@@ -82,7 +82,7 @@ test('C4 enroll: off -> enrolled with the first passkey + recovery wraps in one 
   assert.equal(unlockWithPasskey(t, { ...pk, wrapId: 'pk:other' }, PRF), null, 'wrap moved to another wrap id');
   assert.equal(unlockWithPasskey(t, { ...pk, keyVersion: 2 }, PRF), null, 'another key_version');
   assert.equal(unlockWithPasskey(t, pk, pk.prfSalt!), null, 'the stored salt is not the secret');
-  assert.throws(() => enrollmentWraps({ tenant: 'work', prfOutput: PRF, credentialId: CRED, prfSalt: SALT }), 'team is refused');
+  assert.throws(() => enrollmentWraps({ tenant: 'work', prfOutput: PRF, credentialId: CRED, prfSalt: SALT }), 'work is refused');
   assert.throws(() => enrollmentWraps({ tenant: t, prfOutput: Buffer.alloc(31), credentialId: CRED, prfSalt: SALT }), 'PRF output must be 32 bytes');
   // A second enrollment is refused and changes nothing.
   const e2 = enrollmentWraps({ tenant: t, prfOutput: PRF, credentialId: Buffer.from('other-cred'), prfSalt: SALT });

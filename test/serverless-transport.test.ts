@@ -283,7 +283,7 @@ include = ["**/*.md"]
   await migrate(pg);
   await pg.exec('SET ROLE zeusi_mini_ingest');
   assert.equal((await importVault({ db: pg, config, mode: 'full', home, logPaths: false })).status, 'ok');
-  assert.equal((await runEmbed({ db: pg, client: client(), host: 'testhost' })).status, 'ok');
+  assert.equal((await runEmbed({ db: pg, client: client(), host: 'mini' })).status, 'ok');
   await pg.exec('RESET ROLE');
 });
 after(async () => pg.close());

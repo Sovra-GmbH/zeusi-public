@@ -10,13 +10,13 @@ const read = (f: string) => readFileSync(`${ROOT}${f}`, 'utf8');
 /** The file without comment lines (so a comment cannot satisfy or break a config check). */
 const code = (t: string) => t.split('\n').filter((l) => !/^\s*#/.test(l)).join('\n');
 
-test('fly.toml: app your-zeusi-mcp in fra, shared-cpu-1x 512 MB, one always-on machine, volume zeusi_data at /data, port 443 only', () => {
+test('fly.toml: app zeusi-mcp in fra, shared-cpu-1x 1 GB (the local embedding model), one always-on machine, volume zeusi_data at /data, port 443 only', () => {
   const raw = read('fly.toml');
   const t = code(raw);
   assert.match(t, /^app = "your-zeusi-mcp"$/m);
   assert.match(t, /^primary_region = "fra"$/m);
   assert.match(t, /size = "shared-cpu-1x"/);
-  assert.match(t, /memory = "512mb"/);
+  assert.deepEqual([...t.matchAll(/^\s*memory = "([^"]+)"$/gm)].map((m) => m[1]), ['1gb'], 'one VM memory line, 1 GB');
   assert.match(t, /min_machines_running = 1/);
   assert.match(t, /auto_stop_machines = "off"/);
   assert.match(t, /auto_start_machines = false/);
@@ -54,6 +54,34 @@ test('Dockerfile: two stages, entrypoint, no native build tools at runtime, no E
   const ignore = read('.dockerignore').split('\n').map((l) => l.trim());
   assert.ok(ignore.includes('site/assets'), 'the site film stays out of the image context');
   assert.ok(!ignore.includes('site/favicon.svg') && !ignore.includes('site/logo-512.png'));
+});
+
+test('Dockerfile: the pinned local model is fetched + verified + smoked in the build stage, copied and smoked again at runtime after the prune', () => {
+  const t = code(read('Dockerfile'));
+  const [build, runtime] = t.split(/^FROM /m).slice(1) as [string, string];
+  assert.match(build, /^COPY scripts\/fetch-model\.ts \.\/scripts\/fetch-model\.ts$/m);
+  assert.match(build, /^RUN node scripts\/fetch-model\.ts \/app\/models && node scripts\/fetch-model\.ts --smoke \/app\/models$/m);
+  assert.ok(build.indexOf('RUN npm run build') < build.indexOf('fetch-model.ts --smoke'), 'the smoke runs after the build (src is there)');
+  // Runtime: production modules, then the prune of the never-loaded ORT parts, then dist + models, then the smoke on dist.
+  const at = (s: string) => {
+    const i = runtime.indexOf(s);
+    assert.ok(i >= 0, s);
+    return i;
+  };
+  const ci = at('npm ci --omit=dev --ignore-scripts');
+  const pruneWeb = at('rm -rf node_modules/onnxruntime-web');
+  const pruneBin = at('keep="linux/$(node -p process.arch)"');
+  const dist = at('COPY --from=build /app/dist ./dist');
+  const models = at('COPY --from=build /app/models ./models');
+  const smoke = at('RUN node dist/local-embed-smoke.js /app/models');
+  assert.ok(ci < pruneWeb && pruneWeb < pruneBin && pruneBin < dist && dist < models && models < smoke, 'order: ci, prune, dist, models, smoke');
+  assert.ok(runtime.indexOf('ENTRYPOINT') > smoke, 'the smoke runs before the image is finished');
+  assert.doesNotMatch(runtime, /fetch-model/, 'the runtime stage never downloads');
+});
+
+test('.npmrc skips the onnxruntime-node CUDA download (npm ci in CI and on a linux/x64 box)', () => {
+  const lines = code(read('.npmrc')).split('\n').map((l) => l.trim()).filter(Boolean);
+  assert.deepEqual(lines, ['onnxruntime-node-install=skip']);
 });
 
 test('entrypoint: refuses without the /data mount, chowns + tightens it, then execs setpriv into node --hosted (never --http; --write-service only behind the opt-in)', () => {

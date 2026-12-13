@@ -1,23 +1,23 @@
 // Count-only wall dry run over a vault folder (the owner's Plankiva rule impact report).
 //
-//   node scripts/wall-dryrun.ts --vault ~/KnowledgeVault --sub Work
+//   node scripts/wall-dryrun.ts --vault ~/KnowledgeVault --sub Sovra
 //   node scripts/wall-dryrun.ts --vault ~/KnowledgeVault --compare-old [--config config/sources.example.toml]
-//   node scripts/wall-dryrun.ts --plankiva-fp ~/KnowledgeVault [--plankiva-fp ~/agent-runner/lanes]
+//   node scripts/wall-dryrun.ts --plaankiva-fp ~/KnowledgeVault [--plaankiva-fp ~/agent-runner/lanes]
 //
 // READ-ONLY: files are opened for reading only. Nothing is written, nothing is sent
 // anywhere, no database is touched (rules come from SEED_RULES in src/wall.ts).
 // OUTPUT IS COUNTS ONLY: rule ids/kinds/patterns and numbers. It never prints a
 // path, a title, a tag, or any note text.
 //
-// --compare-old (0010, owner rule): runs the vault importer's OWN pipeline
+// --compare-old (0010, the owner rule): runs the vault importer's OWN pipeline
 // offline (importVault dry run: sourcePathGate + wall gate per note and per chunk),
 // once with the 0009 wall (legacySeedWall) and once with the current wall, and
 // compares. This is an offline reconstruction from the vault as it is now; it does
 // not read the production database. Since 0011 it compares the 0009 wall (run 10), the
-// 0010 wall (head before 0011) and the 0011 wall, and adds an independent Plankiva
+// 0010 wall (head before 0011) and the 0011 wall, and adds an independent Plankiva / Plaankiva
 // proof scan (scripts/wall-compare.ts).
 //
-// --plankiva-fp <dir> (0011): false-positive scan of the Plankiva variants rule over a folder of
+// --plaankiva-fp <dir> (0011): false-positive scan of the Plaankiva variants rule over a folder of
 // .md files: files it matches, files only it matches (no pre-0011 Plankiva term), and the
 // distinct matched tokens (the matched word only, never the text around it).
 
@@ -32,12 +32,12 @@ const { values } = parseArgs({
   options: {
     vault: { type: 'string' }, sub: { type: 'string', default: 'Work' },
     'compare-old': { type: 'boolean', default: false }, config: { type: 'string', default: 'config/sources.example.toml' },
-    'plankiva-fp': { type: 'string', multiple: true },
+    'plaankiva-fp': { type: 'string', multiple: true },
   },
 });
 const tilde = (p: string) => p.replace(/^~(?=\/|$)/, homedir());
-if (values['plankiva-fp']?.length) {
-  for (const d of values['plankiva-fp']) console.log(formatFalsePositives(d, plankivaFalsePositives(tilde(d))));
+if (values['plaankiva-fp']?.length) {
+  for (const d of values['plaankiva-fp']) console.log(formatFalsePositives(d, plankivaFalsePositives(tilde(d))));
   process.exit(0);
 }
 const vault = tilde(values.vault ?? join(homedir(), 'KnowledgeVault'));
@@ -90,10 +90,10 @@ const wall = seedWall();
 const plankivaTerm = wall.rules.find((r) => r.kind === 'term' && r.pattern === 'plankiva')!;
 const plankivaTag = wall.rules.find((r) => r.kind === 'tag' && r.pattern === 'plankiva')!;
 // (c) = the Plankiva content rules: the term and, since 0010, the spelling regex (which also matches the plain word),
-// and since 0011 the Plankiva variants regex.
+// and since 0011 the Plaankiva variants regex.
 const plankivaSpelling = wall.rules.find((r) => r.kind === 'regex' && r.pattern === PROTECTED_SPELLING_REGEX);
-const plankivaVariants = wall.rules.find((r) => r.kind === 'regex' && r.pattern === PROTECTED_VARIANTS_REGEX);
-const cIds = new Set([plankivaTerm.id, plankivaSpelling?.id, plankivaVariants?.id]);
+const plaankivaVariants = wall.rules.find((r) => r.kind === 'regex' && r.pattern === PROTECTED_VARIANTS_REGEX);
+const cIds = new Set([plankivaTerm.id, plankivaSpelling?.id, plaankivaVariants?.id]);
 const wallWithoutC = compileWall(seedRulesWithIds().filter((r) => !cIds.has(r.id)), []);
 const label = new Map(wall.rules.map((r) => [r.id, ruleLabel(wall.rules, r.id)]));
 
@@ -135,4 +135,4 @@ console.log(`  Plankiva rule (c), hard term, first hit (no hard path/tag rule bl
 console.log(`  Plankiva rule (c) is the ONLY reason (would pass every other rule): ${onlyByC} (${pct(onlyByC)})`);
 console.log(`  notes mentioning "plankiva" anywhere (c matches, whichever rule hits first): ${anyPlankivaText} (${pct(anyPlankivaText)})`);
 console.log(`  Plankiva rule (b), hard tag, first hit: ${anyPlankivaTag} (${pct(anyPlankivaTag)})`);
-console.log(`  over-block threshold for (c) (~15%): ${firstByC / Math.max(total, 1) > 0.15 || anyPlankivaText / Math.max(total, 1) > 0.15 ? 'EXCEEDED — flag for the operator' : 'not exceeded'}`);
+console.log(`  over-block threshold for (c) (~15%): ${firstByC / Math.max(total, 1) > 0.15 || anyPlankivaText / Math.max(total, 1) > 0.15 ? 'EXCEEDED — flag for the owner' : 'not exceeded'}`);

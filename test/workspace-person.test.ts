@@ -13,18 +13,18 @@ import {
   TenantDirectory, TenantRouter, TenantWriter, TENANT_WR_ROLE, WORKSPACE_PERSON_HANDLE, WORKSPACE_PERSON_IMPORTER, WORKSPACE_PERSON_SOURCE_URI,
 } from '../src/tenants.ts';
 import { callTool, IDENTITIES, mcpPost, mintStatic, serviceHome, signIn, startTenantHosted, toolJson, type TenantHarness } from './helpers/hosted-tenants.ts';
-import { asLogin, asOwner, plantTeam, tenantTestDb } from './helpers/tenant-fixture.ts';
+import { asLogin, asOwner, plantWork, tenantTestDb } from './helpers/tenant-fixture.ts';
 
 let db: Db;
 let h: TenantHarness;
 let dir: TenantDirectory;
-let teamRead: string;
+let workRead: string;
 
 before(async () => {
   db = await tenantTestDb({ writer: true });
-  await plantTeam(db);
+  await plantWork(db);
   const read = await mintStatic('read');
-  teamRead = read.token;
+  workRead = read.token;
   h = await startTenantHosted({
     db, home: serviceHome(), limits: { signupPerIp: 50, signupGlobal: 50 }, writer: 'on', tokensRows: [read.row],
     wsLimits: { preview: 100, commit: 100, sync: 50 }, hostedLimits: { perToken: 100_000, global: 100_000 },
@@ -58,7 +58,7 @@ const peopleIn = (tenant: string) => asOwner(db, async () => (await db.query<Rec
      FROM "${tenant}".people p JOIN "${tenant}".ingest_runs r ON r.id = p.ingest_run_id ORDER BY p.id`)).rows);
 /** A workspace made before this change: no person (as the owner; test only). */
 const dropPerson = (tenant: string) => asOwner(db, () => db.query(`DELETE FROM "${tenant}".people WHERE handle = $1`, [WORKSPACE_PERSON_HANDLE]));
-const teamPeople = () => asOwner(db, async () => (await db.query<{ n: number }>('SELECT count(*)::int AS n FROM zeusi.people')).rows[0]!.n);
+const workPeople = () => asOwner(db, async () => (await db.query<{ n: number }>('SELECT count(*)::int AS n FROM zeusi.people')).rows[0]!.n);
 
 const decisionEntry = (who: string, words: string, at = '2026-11-18T10:00:00+01:00') => `## ${at} ${who}\nDecision: go\nSaid-at-precision: minute\n\n${words}\n`;
 const factEntry = (who: string, type: 'rule' | 'focus', subject: string, text: string, at: string) => `## ${at} ${who}\nType: ${type}\nSubject: ${subject}\n\n${text}\n`;
@@ -68,7 +68,7 @@ const rulesTotal = (st: Record<string, unknown>) => (st['rules_total'] as { tota
 // Gap 1: the workspace person
 
 test('provision: a new workspace holds exactly one person `me`, made by the provisioning login with constant provenance; no GitHub login or name', async () => {
-  const before = await teamPeople();
+  const before = await workPeople();
   await signIn(h, 'gh-n30');
   const t = await tenantOf('gh-n30');
   assert.deepEqual(await peopleIn(t), [{
@@ -76,7 +76,7 @@ test('provision: a new workspace holds exactly one person `me`, made by the prov
     source_uri: WORKSPACE_PERSON_SOURCE_URI, ingested_by: 'zeusi_tenant_admin',
     importer: WORKSPACE_PERSON_IMPORTER, host: 'provisioner', mode: 'manual', status: 'ok', started_by: 'zeusi_tenant_admin',
   }]);
-  assert.equal(await teamPeople(), before, 'nothing written to the team');
+  assert.equal(await workPeople(), before, 'nothing written to Sovra');
   await asOwner(db, async () => assert.deepEqual((await db.query(TENANT_ACL_AUDIT_SQL, [t, tenantRole(t)])).rows, [], 'ACL audit clean'));
   // The writer role is unchanged: SELECT on people, never INSERT / UPDATE / DELETE.
   const router = new TenantRouter({ connectRuntime: asLogin(db, 'zeusi_tenant_rt'), cacheMs: 0 });
@@ -135,7 +135,7 @@ test('an EXISTING workspace without its person: honest "not available yet"; sign
   assert.deepEqual(await peopleIn(t), []);
 
   // Operator backfill: the dry run changes nothing; --real creates exactly the missing row; idempotent.
-  const team = await teamPeople();
+  const work = await workPeople();
   const others = await asOwner(db, async () => (await db.query<{ n: number }>(
     `SELECT count(*)::int AS n FROM zeusi_tenants.tenants WHERE status = 'active'`)).rows[0]!.n);
   const dry = await dir.backfillPeople({ dryRun: true });
@@ -146,7 +146,7 @@ test('an EXISTING workspace without its person: honest "not available yet"; sign
   assert.deepEqual(await dir.backfillPeople({ dryRun: false }), { active: others, missing_person: 0, ready: 0, failed: 0 }, 'idempotent');
   assert.equal(await dir.ensurePerson(t), 'exists');
   assert.equal(await dir.ensurePerson('zt_' + 'a'.repeat(26)), 'unknown');
-  assert.equal(await teamPeople(), team, 'nothing written to the team');
+  assert.equal(await workPeople(), work, 'nothing written to Sovra');
   // Now the same kind of entry is a decision.
   const after = await importDocs(again.access, [decisionLog(decisionEntry('me', 'SYNTHETIC decided after the backfill.', '2026-11-18T12:00:00+01:00'))]);
   assert.deepEqual([after.commit['decisions'], after.commit['decisions_kept_as_notes']], [1, 0]);
@@ -158,13 +158,13 @@ test('backfill touches only the workspaces missing their person; every other wor
   const [a, b] = [await tenantOf('gh-n33'), await tenantOf('gh-n34')];
   const rowB = await asOwner(db, async () => (await db.query(`SELECT id, ingested_at, ingest_run_id FROM "${b}".people`)).rows);
   await dropPerson(a);
-  const teamBefore = await call(teamRead, 'zeusi_startup');
+  const workBefore = await call(workRead, 'zeusi_startup');
   const r = await dir.backfillPeople({ dryRun: false });
   assert.equal(r.missing_person, 1);
   assert.equal(r.ready, 1);
   assert.deepEqual(await asOwner(db, async () => (await db.query(`SELECT id, ingested_at, ingest_run_id FROM "${b}".people`)).rows), rowB);
-  const teamAfter = await call(teamRead, 'zeusi_startup');
-  assert.deepEqual({ ...teamAfter, generated_at: null }, { ...teamBefore, generated_at: null }, 'the team startup: same output');
+  const workAfter = await call(workRead, 'zeusi_startup');
+  assert.deepEqual({ ...workAfter, generated_at: null }, { ...workBefore, generated_at: null }, 'Sovra startup: same output');
 });
 
 test('backfill accounting: a workspace whose person setup reports unknown or throws is counted failed, never ready (review #34 P2-2, mutants m6 / m6b)', async () => {

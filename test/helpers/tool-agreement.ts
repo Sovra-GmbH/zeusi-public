@@ -8,11 +8,20 @@ export function toolNamesIn(text: string): string[] {
   return ALL_TOOL_NAMES.filter((n) => new RegExp(`(?<![A-Za-z0-9_])${n}(?![A-Za-z0-9_])`).test(text)).sort();
 }
 
-/** Every tool the instructions name is listed, and every listed tool is named (both directions). */
+/** Every listed tool is named in the instructions. Short aliases may be named even when unlisted (they stay callable). */
 export function assertToolsAgree(instructions: string, listed: readonly string[], label: string): void {
   const core = [...listed].filter((n) => ALL_TOOL_NAMES.includes(n)).sort();
   assert.deepEqual(core, [...listed].sort(), `${label}: only known tools are listed`);
-  assert.deepEqual(toolNamesIn(instructions), core, `${label}: instructions name exactly the listed tools`);
+  const named = toolNamesIn(instructions);
+  const missing = core.filter((n) => !named.includes(n));
+  assert.deepEqual(missing, [], `${label}: instructions name every listed tool`);
+  const unexpected = named.filter((n) => !core.includes(n) && !ALL_TOOL_NAMES.includes(n));
+  assert.deepEqual(unexpected, [], `${label}: instructions name an unknown tool`);
+  // Unlisted names in the instructions must be aliases (accepted short names), not a hidden write tool.
+  const unlisted = named.filter((n) => !core.includes(n));
+  const aliasNames = ALL_TOOL_NAMES.filter((n) => !n.startsWith('zeusi_'));
+  const bad = unlisted.filter((n) => !aliasNames.includes(n));
+  assert.deepEqual(bad, [], `${label}: instructions name an unlisted non-alias tool`);
 }
 
 /** F5 wording every served copy carries. */

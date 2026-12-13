@@ -16,7 +16,7 @@
 //
 // SERVE-TIME SECRET GUARD (security P0, 17 Nov 2026; final design of PR #23): WITHHOLD,
 // never redact-and-serve. In this order, per item:
-//   1. the WALL on the item (wallSignal: Plankiva, the compiled Plankiva class, seed uri
+//   1. the WALL on the item (wallSignal: Plankiva / Plaankiva, the compiled Plankiva class, seed uri
 //      rules, hosts / connection strings);
 //   2. the SECRET check (serveSecretSignal) on every string of the item: the shared detector
 //      (any rule, src/secrets.ts strictCredentialSignal = detector + withhold floor), the
@@ -49,7 +49,7 @@ function walls(): { plankiva: Wall; seed: Wall } {
 }
 
 /**
- * The wall's non-credential checks (Plankiva, the compiled Plankiva class, seed uri
+ * The wall's non-credential checks (Plankiva / Plaankiva, the compiled Plankiva class, seed uri
  * rules, hosts). Run on the ORIGINAL strings, before any redaction.
  */
 export function wallSignal(strings: ReadonlyArray<string | null | undefined>, o: { hosts?: boolean } = {}): boolean {

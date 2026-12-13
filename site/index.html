@@ -4,11 +4,15 @@
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1">
   <title>zeusi: the memory your agents share</title>
-  <meta name="description" content="Zeusi is a shared memory for your AI assistants. They search it before they ask you, and every answer cites its source. Walled-off items are never returned.">
+  <meta name="description" content="Zeusi is a shared memory for your AI assistants. Your memory is encrypted. Only you hold the key. They search it before they ask you, and every answer cites its source. Walled-off items are never returned.">
+  <meta property="og:description" content="Zeusi is a shared memory for your AI assistants. Your memory is encrypted. Only you hold the key. They search it before they ask you, and every answer cites its source. Walled-off items are never returned.">
+  <meta name="twitter:description" content="Zeusi is a shared memory for your AI assistants. Your memory is encrypted. Only you hold the key. They search it before they ask you, and every answer cites its source. Walled-off items are never returned.">
   <meta name="theme-color" content="#10141d">
   <meta name="color-scheme" content="dark">
   <link rel="icon" href="favicon.svg" type="image/svg+xml">
-  <link rel="preload" as="image" href="assets/hero.avif" type="image/avif" fetchpriority="high">
+  <link rel="icon" href="logo-512.png" type="image/png" sizes="512x512">
+  <link rel="apple-touch-icon" href="logo-512.png">
+  <link rel="preload" as="image" href="assets/film/zeusi-hero-poster.jpg" type="image/jpeg" fetchpriority="high">
   <link rel="stylesheet" href="styles.css">
   <script src="connect.js" defer></script>
   <script src="wow.js" defer></script>
@@ -16,7 +20,7 @@
 <body>
   <main>
     <section class="hero" aria-labelledby="hero-title">
-      <div class="hero-copy">
+      <header class="hero-top">
         <a class="brand" href="./" aria-label="zeusi home">
           <svg xmlns="http://www.w3.org/2000/svg" viewBox="-2 0 194 62" class="logo" aria-hidden="true" focusable="false">
             <g fill="none" stroke="currentColor">
@@ -25,47 +29,46 @@
             </g>
           </svg>
         </a>
+      </header>
+      <!-- The film, the crown of the page: a full-bleed band. ONE config point: the data-*-src paths on #film. Poster,
+           loops and captions: same-origin paths in assets/film/. data-poster-src: the poster (the <img> below must use
+           the same path); data-loop-mp4-small-src (phones, <= 820px), data-loop-webm-src, then data-loop-mp4-src: the
+           muted looping preview, played at once (it is above the fold); data-sound-src: the 40-second film with sound,
+           loaded only when "Watch with sound" is pressed and served as a plain static file (no rewrite or proxy, see
+           site/README.md); data-captions-src: optional .vtt for that film. The film carries its own captions, so the
+           controls sit in the strip BELOW the picture, never over it. Empty data-sound-src = no button,
+           "Film coming soon". -->
+      <div class="film" id="film"
+           data-poster-src="assets/film/zeusi-hero-poster.jpg"
+           data-loop-mp4-small-src="assets/film/zeusi-hero-web-720p.mp4"
+           data-loop-webm-src="assets/film/zeusi-hero-web.webm"
+           data-loop-mp4-src="assets/film/zeusi-hero-web.mp4"
+           data-sound-src="assets/film/zeusi-hero-x.mp4"
+           data-captions-src="" data-captions-lang="en" data-captions-label="English">
+        <div class="film-frame">
+          <img class="film-poster" src="assets/film/zeusi-hero-poster.jpg" width="1920" height="1080" alt="Zeusi: one shared memory for all your AIs." fetchpriority="high" decoding="async">
+        </div>
+        <div class="film-bar">
+          <p class="film-title">The Zeusi film</p>
+          <p class="film-soon">Film coming soon</p>
+          <p class="film-nojs">Turn on JavaScript to play the film.</p>
+          <a class="btn btn-primary" href="#connect">Connect your AI</a>
+          <button type="button" class="film-play" hidden>Watch with sound</button>
+          <button type="button" class="film-pause" hidden>Pause preview</button>
+        </div>
+        <p class="sr-only" id="film-status" role="status" aria-live="polite"></p>
+      </div>
+      <div class="hero-copy">
         <h1 id="hero-title"><span>The memory</span> <span>your agents share.</span></h1>
+        <p class="lede">Your memory is encrypted. Only you hold the key.</p>
         <p class="sub">
           <span>Search before you ask.</span>
           <span>Cite every answer.</span>
           <span>Walled-off items are never returned.</span>
         </p>
         <div class="actions">
-          <a class="btn btn-primary" href="#connect">Connect your AI</a>
+          <a class="btn btn-secondary" href="https://github.com/Sovra-GmbH/zeusi-public" target="_blank" rel="noopener"><svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 16 16" class="icon-github" width="16" height="16" aria-hidden="true" focusable="false"><path fill="currentColor" d="M8 0c4.42 0 8 3.58 8 8a8.013 8.013 0 0 1-5.45 7.59c-.4.08-.55-.17-.55-.38 0-.19.01-.82.01-1.49 2.01.37 2.53-.49 2.69-.94.09-.23.48-.94.82-1.13.26-.15.36-.17.02-.18-.33.03-.57.15-.82.42-.31.35-.95.36-1.41.18-.09-.14-.42-.36-.72-.44.42-.45.84-1.3.84-2.48 0-.55-.19-1.02-.52-1.4.16-.4.36-1.02-.08-2.13 0 0-.42-.14-1.38.52A4.88 4.88 0 0 0 8 3.51a4.88 4.88 0 0 0-1.35.18c-.96-.66-1.38-.52-1.38-.52-.44 1.11-.24 1.73-.08 2.13-.33.38-.52.85-.52 1.4 0 1.18.42 2.03.84 2.48-.3.08-.63.28-.72.44-.49.18-1.1.17-1.41-.18-.26-.27-.5-.39-.82-.42-.36.01-.26.03.02.18.34.19.73.9.82 1.13.16.45.68 1.31 2.69.94 0 .67.01 1.3.01 1.49 0 .21-.15.45-.55.38A7.995 7.995 0 0 1 0 8c0-4.42 3.58-8 8-8Z"/></svg> View on GitHub</a>
         </div>
-      </div>
-      <figure class="hero-art">
-        <picture>
-          <source srcset="assets/hero.avif" type="image/avif">
-          <source srcset="assets/hero.webp" type="image/webp">
-          <img src="assets/hero.jpg" width="580" height="720" alt="A dark cat curled around a glowing orb of connected points." fetchpriority="high" decoding="async">
-        </picture>
-      </figure>
-      <!-- The film. ONE config point: the data-*-src paths on #film. Poster, loop and captions: same-origin paths
-           in assets/film/. data-poster-src: the poster (the <img> below must use the same path); data-loop-webm-src,
-           then data-loop-mp4-src: the muted looping preview (WebM first); data-sound-src: the full film with sound,
-           loaded only when "Watch with sound" is pressed, served straight from its public Blob URL because the video
-           element needs HTTP Range answered exactly (a same-origin rewrite to Blob caches one range slice and breaks
-           iOS Safari; never add that rewrite); data-captions-src: optional .vtt for that film. Empty
-           data-sound-src = no button, "Film coming soon". See site/README.md. -->
-      <div class="film" id="film"
-           data-poster-src="assets/film/zeusi-poster.jpg"
-           data-loop-webm-src="assets/film/zeusi-hero-loop-720p.webm"
-           data-loop-mp4-src="assets/film/zeusi-hero-loop-720p.mp4"
-           data-sound-src="https://mwukcp9aqefvqnk6.public.blob.vercel-storage.com/assets/film/zeusi-explainer-full-1080p.mp4"
-           data-captions-src="" data-captions-lang="en" data-captions-label="English">
-        <div class="film-frame">
-          <img class="film-poster" src="assets/film/zeusi-poster.jpg" width="1920" height="1080" alt="" loading="lazy" decoding="async">
-          <div class="film-overlay">
-            <p class="film-title">The Zeusi film</p>
-            <p class="film-soon">Film coming soon</p>
-            <p class="film-nojs">Turn on JavaScript to play the film.</p>
-            <button type="button" class="film-play" hidden>Watch with sound</button>
-          </div>
-          <button type="button" class="film-pause" hidden>Pause preview</button>
-        </div>
-        <p class="sr-only" id="film-status" role="status" aria-live="polite"></p>
       </div>
     </section>
 
@@ -118,7 +121,7 @@
     <section id="connect" class="connect" aria-labelledby="connect-title">
       <h2 id="connect-title">Connect your AI</h2>
       <p class="lead">Zeusi works with any assistant that speaks MCP, the open standard for AI connectors. Paste one URL and sign in. Zeusi then asks your assistant to search it before answering, and to cite what it finds.</p>
-      <p>Zeusi is a shared memory for decisions, digs, parked items and locks, named after a cat. Through a connector, Zeusi reads your workspace. In a personal workspace it can also fill it: it writes only into that workspace, and only after you approve a preview.</p>
+      <p>Zeusi is a shared memory for decisions, digs, parked items and locks, named after a cat. Through a connector, Zeusi reads your workspace. In a personal workspace it can also write, only into that workspace: filling your memory is only after you approve a preview, and a nightly sync you set up adds, updates and removes the listed notes with no preview step.</p>
 
       <div class="url-block">
         <p class="url-label" id="url-label">Server URL</p>
@@ -132,13 +135,24 @@
       <h3 class="pick-title" id="pick-title">Pick your app</h3>
       <div class="clients" data-tabs>
         <div class="tablist" role="tablist" aria-labelledby="pick-title" hidden>
-          <button type="button" role="tab" id="tab-claude" aria-controls="panel-claude" aria-selected="true" tabindex="0"><span class="tab-name">Claude</span><span class="tab-kind">Web &amp; Desktop</span></button>
+          <button type="button" role="tab" id="tab-grok-bot" aria-controls="panel-grok-bot" aria-selected="true" tabindex="0"><span class="tab-name">Grok Bot</span><span class="tab-kind">App</span></button>
+          <button type="button" role="tab" id="tab-claude" aria-controls="panel-claude" aria-selected="false" tabindex="-1"><span class="tab-name">Claude</span><span class="tab-kind">Web &amp; Desktop</span></button>
           <button type="button" role="tab" id="tab-claude-code" aria-controls="panel-claude-code" aria-selected="false" tabindex="-1"><span class="tab-name">Claude Code</span><span class="tab-kind">Terminal</span></button>
           <button type="button" role="tab" id="tab-chatgpt" aria-controls="panel-chatgpt" aria-selected="false" tabindex="-1"><span class="tab-name">ChatGPT</span><span class="tab-kind">Web</span></button>
           <button type="button" role="tab" id="tab-cursor" aria-controls="panel-cursor" aria-selected="false" tabindex="-1"><span class="tab-name">Cursor</span><span class="tab-kind">Editor</span></button>
           <button type="button" role="tab" id="tab-vscode" aria-controls="panel-vscode" aria-selected="false" tabindex="-1"><span class="tab-name">VS Code</span><span class="tab-kind">Editor</span></button>
           <button type="button" role="tab" id="tab-gemini" aria-controls="panel-gemini" aria-selected="false" tabindex="-1"><span class="tab-name">Gemini CLI</span><span class="tab-kind">Terminal</span></button>
           <button type="button" role="tab" id="tab-any" aria-controls="panel-any" aria-selected="false" tabindex="-1"><span class="tab-name">Any MCP client</span><span class="tab-kind">Standard</span></button>
+        </div>
+        <div class="panel" id="panel-grok-bot" role="tabpanel" aria-labelledby="tab-grok-bot" tabindex="0">
+          <h3 class="panel-title">Grok Bot</h3>
+          <ol class="steps">
+            <li>Ask your Grok Bot, in chat, to connect the Zeusi MCP server. You can paste this:
+              <div class="code-block"><pre class="wrap"><code id="cmd-grok-bot">Please connect the Zeusi MCP server at https://mcp.zeusi.dev/mcp</code></pre><button type="button" class="copy" data-copy="cmd-grok-bot" hidden>Copy</button></div>
+            </li>
+            <li>Sign in when it shows the connect card.</li>
+            <li>Sign in with GitHub and approve access.</li>
+          </ol>
         </div>
         <div class="panel" id="panel-claude" role="tabpanel" aria-labelledby="tab-claude" tabindex="0">
           <h3 class="panel-title">Claude (web &amp; Desktop)</h3>
@@ -217,9 +231,9 @@
 
       <h3>What happens when you sign in</h3>
       <ol class="signin">
-        <li><strong>Sign in with GitHub.</strong> <span>Any GitHub account works. You get your own workspace. It is separate from everyone else&rsquo;s and starts empty.</span></li>
+        <li><strong>Sign in with GitHub.</strong> <span>Any GitHub account works. Most accounts get their own empty personal workspace, separate from everyone else&rsquo;s. A Sovra member is asked which workspace the app may use: the Sovra team workspace, or their personal workspace (created the first time they pick it).</span></li>
         <li><strong>Zeusi shows which app is asking</strong> <span>and where access goes.</span></li>
-        <li><strong>You approve access once.</strong> <span>Zeusi can read your workspace. It writes into your own workspace only after you approve a preview. You never paste a token.</span></li>
+        <li><strong>You approve access once.</strong> <span>Zeusi can read the workspace you approved. Access to the Sovra team workspace is always read-only. In your personal workspace it can also write, never into the team workspace or anyone else&rsquo;s: filling your memory is only after you approve a preview, and a nightly sync you set up adds, updates and removes the listed notes with no preview step. You never paste a token.</span></li>
       </ol>
 
       <h3>What you can ask</h3>
@@ -234,10 +248,10 @@
       <h2 id="guide-title">Your first 5 minutes</h2>
       <ol class="guide-steps">
         <li><strong>Add Zeusi to your AI app.</strong> <span>Add <code>https://mcp.zeusi.dev/mcp</code> as a connector. The steps for your app are under <a href="#connect">Connect your AI</a>.</span></li>
-        <li><strong>Sign in with GitHub and approve.</strong> <span>No invite needed. You get your own workspace. It starts empty, and another user&rsquo;s Zeusi sign-in cannot read it.</span></li>
+        <li><strong>Sign in with GitHub and approve.</strong> <span>No invite needed. You get your own workspace (if Zeusi asks which workspace to use, pick your personal one). It starts empty, and another user&rsquo;s Zeusi sign-in cannot read it.</span></li>
         <li><strong>Ask your assistant: &ldquo;Run zeusi_startup&rdquo;.</strong> <span>You see &ldquo;Hello, I&rsquo;m Zeusi&rdquo;. Zeusi tells you that your workspace is still empty.</span></li>
         <li><strong>Ask: &ldquo;What can Zeusi do?&rdquo;</strong> <span>Your assistant reads <code>zeusi://about</code> and explains what Zeusi does for it.</span></li>
-        <li><strong>Fill your memory.</strong> <span>Say &ldquo;fill my memory&rdquo; and paste your notes, or point your assistant at an export. Zeusi shows a preview first, and nothing is saved until you say yes, once. If your assistant says it cannot write yet, reconnect the Zeusi connector once and approve access again. That gives write access to your own workspace. A nightly routine can keep it in sync. Never paste secrets (passwords, API keys, tokens) or private client details.</span>
+        <li><strong>Fill your memory.</strong> <span>Say &ldquo;fill my memory&rdquo; and paste your notes, or point your assistant at an export. Zeusi shows a preview first, and nothing is saved until you say yes, once. If your assistant says it cannot write yet, reconnect the Zeusi connector once and approve access again. That gives write access to your own workspace. A nightly sync you set up adds, updates and removes the listed notes with no preview step. Never paste secrets (passwords, API keys, tokens) or private client details.</span>
           <span>To make a rule, write it in a note: list it under <code>locks:</code> in the note&rsquo;s front matter, and mark it with <code>standing_locks: [1]</code> (the number of the lock). The import and the nightly sync both keep it, and Zeusi serves it at the start of every session. A decision-log entry becomes a decision only in this exact form. Anything else stays a searchable note, and the preview says why:</span>
 <pre><code>## 2026-11-18T10:00:00+01:00 me
 Decision: go
@@ -308,6 +322,7 @@ Use preview first, then one explicit yes, for every import.</code></pre>
       <a href="/privacy">Privacy</a>
       <a href="/terms">Terms</a>
       <a href="/security">Security</a>
+      <a href="https://glama.ai/mcp/connectors/dev.zeusi.mcp/zeusi">Listed on Glama</a>
     </nav>
   </footer>
 </body>

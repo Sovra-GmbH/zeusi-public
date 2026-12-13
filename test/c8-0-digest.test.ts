@@ -365,7 +365,7 @@ test('pre-C8-0 workspace (r1 P1-1): born on with the pre-U1 DDL, then the U1 cod
   assert.equal(all1.digestColumnMissing, all0.digestColumnMissing - 2);
 });
 
-test('§7 item 17: ensureSealedDigest is idempotent (twice = once: same columns and the two named constraints); PREPARE_SHA256 unchanged; the plain-side and format CHECKs refuse; ACL audit clean; the team zeusi has no copy column', async () => {
+test('§7 item 17: ensureSealedDigest is idempotent (twice = once: same columns and the two named constraints); PREPARE_SHA256 unchanged; the plain-side and format CHECKs refuse; ACL audit clean; Sovra zeusi has no copy column', async () => {
   // Mutants: put the column into the prepare template -> the PREPARE_SHA256 pin fails; drop the plain-side CHECK ->
   // the plain-row INSERT passes; always ALTER -> the second run issues an ALTER (and a duplicate constraint), red.
   assert.equal(PREPARE_SHA256, '5e926e99775841f6e9520f3382a31f20796653eadc45ae691420e4a877d953fa', 'the prepare template is unchanged (value at f057be8)');
@@ -409,7 +409,7 @@ test('§7 item 17: ensureSealedDigest is idempotent (twice = once: same columns 
     `INSERT INTO "${off}".facts (kind, text, scope, source_kind, source_uri, source_ts, source_sha256, ingest_run_id, source_sha256_ct)
      VALUES ('rule', 'plain', 'personal', 'manual', 'import:x', now(), $1, $2, $3)`, [mac(), run2, sealedDummy(93)])), new RegExp(sealedDigestPlainConstraint('facts')));
   for (const x of [t, off]) assert.deepEqual(await q1(TENANT_ACL_AUDIT_SQL, [x, tenantRole(x)]), [], 'ACL audit clean');
-  assert.deepEqual(await q1(`SELECT table_name FROM information_schema.columns WHERE table_schema = 'zeusi' AND column_name = $1`, [SEALED_DIGEST_COLUMN]), [], 'the team unchanged');
+  assert.deepEqual(await q1(`SELECT table_name FROM information_schema.columns WHERE table_schema = 'zeusi' AND column_name = $1`, [SEALED_DIGEST_COLUMN]), [], 'Sovra unchanged');
 });
 
 test('§7 item 17 (r1 P2-1): on a converged workspace a second ensureWriter issues no ALTER TABLE on the provisioner connection; on a not-converged one the ALTERs are preceded by set_config(\'lock_timeout\', \'5s\', true) and followed by the restore', async () => {

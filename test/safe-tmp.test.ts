@@ -13,9 +13,9 @@ test('tempPathWallHit flags pnl in any case, other walled terms, and passes clea
   for (const p of ['/tmp/zeusi-hq-PnLTJL', '/tmp/zeusi-hq-pnlabc', '/tmp/zeusi-hq-xPNLx/zeus-hq', '/tmp/zeusi-hq-p&lxyz']) {
     assert.match(tempPathWallHit(p) ?? '', /pnl|p&l/i, p);
   }
-  assert.ok(tempPathWallHit('/tmp/zeusi-hq-xPlankivaq'), 'plankiva variant');
+  assert.ok(tempPathWallHit('/tmp/zeusi-hq-xPlaankivaq'), 'plaankiva variant');
   assert.ok(tempPathWallHit('/tmp/zeusi-hq-PLANKIVA'), 'plankiva');
-  assert.ok(tempPathWallHit('/tmp/zeusi-hq-aclientcozz'), 'clientco (legacy wall)');
+  assert.ok(tempPathWallHit('/tmp/zeusi-hq-aclientcozz'), 'client (legacy wall)');
   assert.equal(tempPathWallHit('/tmp/zeusi-hq-a1b2c3'), null);
 });
 
@@ -60,7 +60,7 @@ test('safeMkdtemp gives up loudly when every name is walled, and refuses a walle
 
 test('the wall itself is unchanged: a source root under a pnl temp name still fails closed', () => {
   assert.throws(
-    () => validateSources(parseToml('[[source]]\nname = "hq-team"\nkind = "zeus_memory"\nscope = "work"\nroot = "/tmp/zeusi-hq-PnLTJL/zeus-hq"\ninclude = ["team/*.md"]\nproject = "team"\n'), seedWall()),
+    () => validateSources(parseToml('[[source]]\nname = "hq-work"\nkind = "zeus_memory"\nscope = "work"\nroot = "/tmp/zeusi-hq-PnLTJL/zeus-hq"\ninclude = ["work/*.md"]\nproject = "work"\n'), seedWall()),
     /\*\*pnl\*\*/,
   );
 });

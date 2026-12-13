@@ -141,7 +141,7 @@ test('onboarding (AE6): one visible decision makes empty false with decisions 1;
   }
 });
 
-test('onboarding: notes, note lock items, chunks and facts (rules / focus) are counted; scope narrows; a team-only reader sees none of the product rows', async () => {
+test('onboarding: notes, note lock items, chunks and facts (rules / focus) are counted; scope narrows; a work-only reader sees none of the product rows', async () => {
   const n1 = await note('onboard/a.md', 'product', { locks: [`lock one ${LOCK_MARKER}`, 'lock two', ' '] });
   await note('onboard/b.md', 'product', { locks: 'single lock' });
   await db.query(`INSERT INTO zeusi.chunks (note_id, chunk_index, heading_path, text, text_sha256, token_count, scope, source_kind, source_uri)
@@ -157,9 +157,9 @@ test('onboarding: notes, note lock items, chunks and facts (rules / focus) are c
     assert.deepEqual(all.counts, {
       facts: 3, rules: 1, focus: 1, notes: 2, note_locks: 3, note_locks_current: 3, note_locks_superseded: 0, note_locks_expired: 0, chunks: 1, decisions: 1,
     });
-    const team = statusOf(await call(h, 'zeusi_onboarding_status', { scope: 'work' }));
-    assert.equal(team.empty, true);
-    assert.equal(team.scope, 'work');
+    const work = statusOf(await call(h, 'zeusi_onboarding_status', { scope: 'work' }));
+    assert.equal(work.empty, true);
+    assert.equal(work.scope, 'work');
     const tape = statusOf(await call(h, 'onboarding_status', { scope: 'product' }));
     assert.equal(tape.counts['notes'], 2);
     assert.ok(!JSON.stringify(all).includes(LOCK_MARKER) && !JSON.stringify(all).includes(BODY_MARKER));
@@ -171,7 +171,7 @@ test('onboarding: notes, note lock items, chunks and facts (rules / focus) are c
     // The test role is not a login the read gate accepts by name, so the service still says
     // zeusi_box_ro (the gate checks the configured login offline); RLS on the role decides rows.
     const s = statusOf(await call(narrow, 'zeusi_onboarding_status', {}));
-    assert.equal(s.empty, true, 'scope isolation: product rows are invisible to a team-only reader');
+    assert.equal(s.empty, true, 'scope isolation: product rows are invisible to a work-only reader');
     for (const k of ONBOARDING_COUNT_KEYS) assert.equal(s.counts[k], 0, k);
   } finally {
     await narrow.close();
@@ -244,11 +244,10 @@ test('onboarding: listed read-only for every class (read, write without service,
     const h = await connect(over);
     try {
       const tools = (await h.client.listTools()).tools;
-      for (const n of ['zeusi_onboarding_status', 'onboarding_status']) {
-        const t = tools.find((x) => x.name === n);
-        assert.ok(t, n);
-        assert.equal(t.annotations?.readOnlyHint, true, n);
-      }
+      const listed = tools.find((x) => x.name === 'zeusi_onboarding_status');
+      assert.ok(listed, 'zeusi_onboarding_status');
+      assert.equal(listed.annotations?.readOnlyHint, true);
+      assert.equal(tools.some((x) => x.name === 'onboarding_status'), false);
       const ins = h.client.getInstructions() ?? '';
       assert.match(ins, /if zeusi_onboarding_status says empty, offer the onboarding prompt; the import is a CLI the user runs\./i);
       assert.ok(ins.includes(CANNOT_RUN_IT));

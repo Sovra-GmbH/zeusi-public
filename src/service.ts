@@ -4,13 +4,13 @@
 //   ~/.pg_service.conf, or the file named by PGSERVICEFILE.
 // The section holds host, port, dbname, user and the TLS settings. It must NOT hold
 // a password: the password comes from the macOS Keychain item zeusi-neon-<user>
-// (account <user>), or ~/.pgpass (0600) (or the file named by PGPASSFILE,
+// (account <user>) on the Mini, or ~/.pgpass (0600) on the box (or the file named by PGPASSFILE,
 // a path, as libpq; the hosted Fly entrypoint uses it). See src/keychain.ts.
 //
 // Zeusi refuses a service unless it has sslmode=verify-full, sslrootcert=system and
 // channel_binding=require. Errors name the service and file, never a value.
-// Inherited PG* / DATABASE_URL env vars are ignored for role connections
-// (never take DB credentials from the environment), except the two
+// Inherited PG* / DATABASE_URL env vars are ignored for role connections (the
+// agent-runner pattern: never take DB credentials from the environment), except the two
 // PATHS PGSERVICEFILE and PGPASSFILE, which name files as in libpq.
 //
 // ONE deliberate, narrow exception (U6, KTD16): the read-only search login
@@ -98,7 +98,7 @@ export function resolveService(name: string, opts: ResolveOptions = {}): Service
   if (!existsSync(file)) {
     throw new ConfigError(
       `Service "${name}" not found: service file ${file} does not exist. ` +
-        'the operator places it outside the repo (template: config/pg_service.example.conf).',
+        'the owner places it outside the repo (template: config/pg_service.example.conf).',
     );
   }
   const sections = parseServiceFile(readFileSync(file, 'utf8'));

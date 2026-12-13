@@ -8,6 +8,8 @@
   <meta name="theme-color" content="#10141d">
   <meta name="color-scheme" content="dark">
   <link rel="icon" href="../favicon.svg" type="image/svg+xml">
+  <link rel="icon" href="../logo-512.png" type="image/png" sizes="512x512">
+  <link rel="apple-touch-icon" href="../logo-512.png">
   <link rel="stylesheet" href="../styles.css">
 </head>
 <body>
@@ -56,9 +58,9 @@
     <h2>Logs</h2>
     <ul>
       <li>The server writes one log line per request: the time, a request id, an access id, a label for the kind of access, the tool, how long it took, counts, the status and the kind of error. It never logs your search words or the text of your items.</li>
-      <li>Each sign-in writes one record: the time, a request id, your GitHub user id, your GitHub login, your workspace id, the kind of sign-in and the result. It holds no email address and no IP address.</li>
-      <li>Each import preview, import and sync writes one record: the time, a request id, your GitHub user id, your workspace id, a short hash of your access, what was done, the result and counts. It never holds the text, a title or a file path.</li>
-      <li>Only when someone sets up or uses a workspace key: each key setup or unlock writes one record: the time, a request id, your workspace id, what was done, the result and a count of recovery attempts. It holds no key, no code, no token, no IP address and no text.</li>
+      <li>Each step of a sign-in (your GitHub sign-in or workspace pick, and your assistant's exchange of the one-time code) writes one record, holding at most: the time, a request id, your GitHub user id, your GitHub login, your workspace id, the kind of sign-in and the result. It holds no email address and no IP address. A refused step that names no account goes to the server log only.</li>
+      <li>Each upload of notes, import preview, import, sync and vault upsert writes one record: the time, a request id, your GitHub user id, your workspace id, a short hash of your access, what was done, the result and counts. It never holds the text, a title or a file path.</li>
+      <li>Only when someone sets up or uses a workspace key: each key setup or unlock writes one record, and so does each passkey unlock that did not work in the browser (at most three per sign-in): the time, a request id, your workspace id, what was done, the result, a count of recovery attempts and, after such a failed unlock, why it did not work and how the passkey was reached, as fixed values. It holds no key, no code, no token, no passkey id, no IP address and no text.</li>
     </ul>
 
     <h2>Reporting a security problem</h2>
@@ -73,6 +75,7 @@
       <a href="/privacy">Privacy</a>
       <a href="/terms">Terms</a>
       <a href="/security" aria-current="page">Security</a>
+      <a href="https://glama.ai/mcp/connectors/dev.zeusi.mcp/zeusi">Listed on Glama</a>
     </nav>
   </footer>
 </body>

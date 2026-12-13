@@ -1,4 +1,4 @@
-// Read-only, count-only scan for Plankiva signals left in the database
+// Read-only, count-only scan for Plankiva / Plaankiva signals left in the database
 // (0011 follow-up; HQ runs it as zeusi_backup after retracting rows ingested before 0011).
 //
 // * Plain SELECT only, as the connected role, with row security as configured (never
@@ -43,7 +43,7 @@ function strings(v: unknown): string[] {
   return [];
 }
 
-/** True when a row (as to_jsonb) carries any Plankiva signal. */
+/** True when a row (as to_jsonb) carries any Plankiva / Plaankiva signal. */
 export function rowHasSignal(row: unknown): boolean {
   const xs = strings(row);
   return xs.some(mentionsProtectedName) || mentionsProtectedName(xs.join('\n'));

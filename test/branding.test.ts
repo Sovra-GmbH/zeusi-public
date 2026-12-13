@@ -8,7 +8,7 @@ import { fileURLToPath } from 'node:url';
 import { inflateSync } from 'node:zlib';
 import {
   ICON_PNG_PATH, ICON_PNG_URL, ICON_SVG_PATH, ICON_SVG_URL, MCP_ORIGIN, MCP_URL,
-  SERVER_DESCRIPTION, SERVER_TITLE, SITE_ICON_PNG_PATH, SITE_ICON_PNG_URL, SITE_URL,
+  GLAMA_CLAIM_BODY, GLAMA_CLAIM_PATH, SERVER_DESCRIPTION, SERVER_TITLE, SITE_ICON_PNG_PATH, SITE_ICON_PNG_URL, SITE_ICON_SVG_PATH, SITE_ICON_SVG_URL, SITE_URL,
 } from '../src/about.ts';
 import { ICON_PNG_BYTES, ICON_SVG_BYTES } from '../src/brand-icons.ts';
 import { overclaims } from './helpers/overclaim.ts';
@@ -91,6 +91,13 @@ test('listing constants: site and MCP origins, no encryption claim, icon URLs on
   assert.equal(ICON_SVG_URL, 'https://mcp.zeusi.dev/favicon.svg');
   assert.equal(SITE_ICON_PNG_PATH, '/logo-512.png');
   assert.equal(SITE_ICON_PNG_URL, 'https://zeusi.ai/logo-512.png');
+  assert.equal(SITE_ICON_SVG_PATH, '/logo.svg');
+  assert.equal(SITE_ICON_SVG_URL, 'https://zeusi.ai/logo.svg');
+  assert.equal(GLAMA_CLAIM_PATH, '/.well-known/glama.json');
+  assert.deepEqual(JSON.parse(GLAMA_CLAIM_BODY), {
+    $schema: 'https://glama.ai/mcp/schemas/connector.json',
+    claim: 'glama_claim_cmsvQY7PtE8pqTege_FJjFFjX7Mg5w2r',
+  });
 });
 
 test('listing icons: site/logo-512.png is a 512×512 RGBA PNG of the site mark (transparent corners), and brand-icons serves those bytes', () => {
@@ -104,4 +111,11 @@ test('listing icons: site/logo-512.png is a 512×512 RGBA PNG of the site mark (
   assert.ok(siteSvg.includes('#fef7ed'), 'cream');
   assert.equal(Buffer.compare(ICON_PNG_BYTES, sitePng), 0);
   assert.equal(ICON_SVG_BYTES.toString('utf8'), siteSvg);
+});
+
+test('site pages: the connector mark is the PNG favicon and apple-touch icon, alongside the SVG favicon', () => {
+  const landing = readFileSync(`${ROOT}site/index.html`, 'utf8');
+  assert.match(landing, /<link rel="icon" href="favicon.svg" type="image\/svg\+xml">/);
+  assert.match(landing, /<link rel="icon" href="logo-512.png" type="image\/png" sizes="512x512">/);
+  assert.match(landing, /<link rel="apple-touch-icon" href="logo-512.png">/);
 });

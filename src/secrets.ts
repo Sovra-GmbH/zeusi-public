@@ -38,7 +38,7 @@
 //     below), the keyword kept [keyword_value]; one keyword
 //     definition (KEYWORD_HEAD) shared with the withhold floor and redactDeep's field names;
 //   * 2FA / one-time codes after a code keyword [otp_code] (same shapes as before, fix
-//     round 1 m1/m2 of the export filter; docs/hq-sync.md).
+//     round 1 m1/m2 of the export filter; docs/zeus-hq-sync.md).
 //
 // False positives are bounded: prefixes are matched case-sensitively and only at a token
 // start (no letter or digit right before), short generic prefixes need a digit in the
@@ -395,7 +395,7 @@ const OTHER_RULES: Rule[] = [
     re: new RegExp(KEYWORD_HEAD + KEYWORD_ASSIGN + String.raw`(?<v>\S)`, 'gi'),
     resolve: resolveKeyword,
   },
-  // 2FA / one-time codes (fix round 1, m1/m2; docs/hq-sync.md mirrors this exactly):
+  // 2FA / one-time codes (fix round 1, m1/m2; docs/zeus-hq-sync.md mirrors this exactly):
   //   a strong keyword, then at most 32 characters on the same line, then a CODE; or
   { kind: 'otp_code', re: new RegExp(String.raw`\b(?:2fa|mfa|otp|totp|one[- ]time|verification|verify|security|sign[- ]?in|log[- ]?in|auth(?:entication|enticator)?|passcode|recovery)\b[^\n]{0,32}?` + otpCode(), 'gi'), group: 'v' },
   //   the word "code", then optionally ":", "=", "#", "is" or "was", then a CODE.

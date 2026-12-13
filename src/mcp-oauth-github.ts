@@ -3,11 +3,12 @@
 // read:user and user:email, reads the login and the VERIFIED emails once, and drops the
 // GitHub token right after (never stored, never logged).
 //
-// operator membership (docs/plans/2026-11-18-open-signup-workspaces-plan.md R1). A sign-in is a
-// OPERATOR MEMBER when EITHER holds (every comparison is case-insensitive):
+// Sovra membership (docs/plans/2026-11-18-open-signup-workspaces-plan.md R1). A sign-in is a
+// WORK MEMBER when EITHER holds (every comparison is case-insensitive):
 //   GitHub login   OperatorOwner
 //   verified email operator@example.com, owner@example.com
-// Nothing else, and nobody is added here for testers: operator members reach the team workspace.
+// Nothing else, and nobody is added here for testers: a Sovra member picks at consent the Sovra workspace
+// or their own personal workspace (src/mcp-oauth.ts, docs/plans/2026-11-22-oauth-workspace-chooser.md).
 // Every other GitHub identity gets its own personal workspace (src/mcp-oauth.ts, src/tenants.ts),
 // keyed by the GitHub user id, never by login or email. The lists are never echoed to anyone.
 // allow_signup=false stays: open sign-up means any EXISTING GitHub account, not a new one.
@@ -19,8 +20,8 @@ export const GITHUB_SCOPES = 'read:user user:email';
 export const GITHUB_TIMEOUT_MS = 8000;
 const MAX_JSON_BYTES = 256 * 1024;
 
-export const OPERATOR_GITHUB_LOGINS: readonly string[] = ['operatorowner'];
-export const OPERATOR_EMAILS: readonly string[] = ['operator@example.com', 'owner@example.com'];
+export const ALLOWED_GITHUB_LOGINS: readonly string[] = ['operatorowner'];
+export const ALLOWED_EMAILS: readonly string[] = ['operator@example.com', 'owner@example.com'];
 
 export interface GithubIdentity {
   id: number;
@@ -47,10 +48,10 @@ export function githubAuthorizeUrl(clientId: string, redirectUri: string, state:
   return u.toString();
 }
 
-/** operator member check. Only verified emails count; the login check is case-insensitive. */
-export function isOperatorMember(who: GithubIdentity): boolean {
-  if (OPERATOR_GITHUB_LOGINS.includes(who.login.toLowerCase())) return true;
-  return who.verifiedEmails.some((e) => OPERATOR_EMAILS.includes(e.trim().toLowerCase()));
+/** Sovra member check. Only verified emails count; the login check is case-insensitive. */
+export function isWorkMember(who: GithubIdentity): boolean {
+  if (ALLOWED_GITHUB_LOGINS.includes(who.login.toLowerCase())) return true;
+  return who.verifiedEmails.some((e) => ALLOWED_EMAILS.includes(e.trim().toLowerCase()));
 }
 
 type FetchLike = (url: string, init: RequestInit) => Promise<Response>;

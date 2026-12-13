@@ -1,6 +1,6 @@
 -- quarantine-lifted-rules.sql: clear the stale quarantine rows of lifted soft rules.
 --
--- NEEDS THE OPERATOR'S EXPLICIT YES BEFORE IT IS RUN. It is NOT a migration: it lives outside
+-- NEEDS OWNER'S EXPLICIT YES BEFORE IT IS RUN. It is NOT a migration: it lives outside
 -- migrations/, so `zeusi migrate` never applies it. the owner's order allows no delete beyond the
 -- Plankiva retraction; this delete is a separate decision.
 --
@@ -22,7 +22,7 @@
 --      "quarantined (uri, sha) present in content" join), i.e. the item is already admitted and
 --      readable, so the quarantine row no longer hides anything;
 --   c. that content row passes the live wall (zeusi.wall_eval returns no rule).
--- Not deleted: rows with a rule id (every kept rule, every Plankiva row); path-hash rows
+-- Not deleted: rows with a rule id (every kept rule, every Plankiva / Plaankiva row); path-hash rows
 -- (vault-path-sha256:..., never stored as content); rule_id NULL rows whose content is not
 -- stored (still blocked by another rule, changed since, or not re-ingested yet).
 --

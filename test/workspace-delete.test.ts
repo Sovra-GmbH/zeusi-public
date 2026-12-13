@@ -25,7 +25,7 @@ import {
 import { enrollmentWraps } from '../src/workspace-keys.ts';
 import { safeMkdtemp } from './helpers/safe-tmp.ts';
 import { fingerprint } from './redact.ts';
-import { asLogin, asOwner, plantInWorkspace, plantTeam, tenantTestDb } from './helpers/tenant-fixture.ts';
+import { asLogin, asOwner, plantInWorkspace, plantWork, tenantTestDb } from './helpers/tenant-fixture.ts';
 
 /** One lexical token in every planted workspace value: a leak is a substring match. */
 const CANARY = 'wsdelcanarynumbat';
@@ -49,7 +49,7 @@ const nextSubject = () => `github:${subjects++}`;
 
 before(async () => {
   db = await tenantTestDb({ writer: true });
-  await plantTeam(db);
+  await plantWork(db);
   const admin = asLogin(db, TENANT_ADMIN_ROLE);
   const connectAdmin = async (): Promise<Db> => {
     connects++;
@@ -204,7 +204,7 @@ test('U1 audit: a workspace_delete line carries the seven new count keys, the dr
   }
 });
 
-test('U1 audit: a refused delete of team serialises tenant_id null and no reason; unknown count keys and non-numbers are dropped', () => {
+test('U1 audit: a refused delete of work serialises tenant_id null and no reason; unknown count keys and non-numbers are dropped', () => {
   const line = JSON.parse(buildWsAuditLine({
     requestId: null, subject: null, tenantId: 'work', grantId: null, action: 'workspace_delete', outcome: 'refused',
     counts: { grants: 1, reason: 4, roles: 'two', schemas: -1, rows: 1.5 } as never,
@@ -234,7 +234,7 @@ test('U2 store: countTenantGrants uses the revokeTenant predicate (equal count, 
   grant('work');
   const legacy = grant('work');
   assert.equal(store.revokeGrant(gone.grant.grant_id), true, 'a revoked grant is not counted');
-  // A grant written before open sign-up has no tenant field and reads as team.
+  // A grant written before open sign-up has no tenant field and reads as work.
   const doc = JSON.parse(readFileSync(path, 'utf8'));
   delete doc.grants.find((g: { grant_id: string }) => g.grant_id === legacy.grant.grant_id).tenant;
   writeFileSync(path, `${JSON.stringify(doc, null, 2)}\n`, { mode: 0o600 });
@@ -251,13 +251,13 @@ test('U2 store: countTenantGrants uses the revokeTenant predicate (equal count, 
   assert.equal(reader.revokeTenant(T), 2, 'revokeTenant takes exactly what countTenantGrants counted');
   assert.equal(reader.countTenantGrants(T), 0);
   assert.equal(reader.countTenantGrants(N), 1, 'the neighbour keeps its grant');
-  assert.equal(reader.countTenantGrants('work'), 2, 'the work tenant keeps its grants');
+  assert.equal(reader.countTenantGrants('work'), 2, 'Sovra keeps its grants');
 });
 
 // ---------------------------------------------------------------------------
 // U3: TenantDirectory.deleteWorkspace
 
-test('U3 refusal (KTD2): team, zeusi, wildcard, quote, comment, oversized and role-shaped ids are refused before any connection', async () => {
+test('U3 refusal (KTD2): work, zeusi, wildcard, quote, comment, oversized and role-shaped ids are refused before any connection', async () => {
   const A = await provision();
   const bad = [
     'work', 'zeusi', 'zeusi_tenants', 'public', 'pg_catalog', '%', '_', 'zt\\_%', `zt_${'a'.repeat(25)}%`, `zt_${'a'.repeat(25)}_`,
@@ -337,7 +337,7 @@ test('U3 apply (KTD3, KTD6): schema, both roles, their memberships and shared de
   assert.deepEqual(r.removed, { tenants: 1, members: 1, keyWraps: 2, schemas: 1, roles: 2, rows: before.before.rows });
   assert.ok(r.removed.rows > 0);
   assert.deepEqual(await traces(T, oids), { schema: 0, roles: 0, memberships: 0, shdepend: 0, tenants: 0, members: 0, key_wraps: 0 });
-  assert.equal(await worldExcept(T), world, 'the neighbour, the work tenant and every other object are byte-identical');
+  assert.equal(await worldExcept(T), world, 'the neighbour, Sovra and every other object are byte-identical');
   // One transaction, the fixed order of KTD3.
   const at = (re: RegExp) => log.findIndex((s) => re.test(s));
   const order = [/^BEGIN$/, /lock_timeout = '5s'/, /pg_advisory_xact_lock/, /CREATE SCHEMA IF NOT EXISTS zeusi_tenants/, /DELETE FROM zeusi_tenants\.key_wraps/,
@@ -601,7 +601,7 @@ function grantsOf(h: Harness, tenant: string, n = 1) {
 }
 /** Which of these grants still authenticate on the hosted server (it re-reads the file on change). */
 const live = (h: Harness, gs: ReadonlyArray<{ at: string }>) => gs.map((g) => h.hosted.grantForAccess(g.at) !== null);
-/** Rewrite one grant as written before open sign-up (no tenant field: it reads as team). */
+/** Rewrite one grant as written before open sign-up (no tenant field: it reads as work). */
 function makeLegacy(h: Harness, grantId: string): void {
   const doc = JSON.parse(readFileSync(h.store, 'utf8'));
   delete doc.grants.find((g: { grant_id: string }) => g.grant_id === grantId).tenant;
@@ -622,7 +622,7 @@ async function assistantToken(h: Harness): Promise<{ digest: () => string; verif
 }
 const ZERO_TRACES = { schema: 0, roles: 0, memberships: 0, shdepend: 0, tenants: 0, members: 0, key_wraps: 0 };
 
-test('U4 gate 1 (KTD2): team, zeusi and malformed ids are refused in dry run and apply before the preflight, the store or the directory', async () => {
+test('U4 gate 1 (KTD2): work, zeusi and malformed ids are refused in dry run and apply before the preflight, the store or the directory', async () => {
   const N = await provision();
   const h = harness({ interactive: true, answer: 'work' });
   const kept = [...grantsOf(h, N), ...grantsOf(h, 'work')];
@@ -630,7 +630,7 @@ test('U4 gate 1 (KTD2): team, zeusi and malformed ids are refused in dry run and
   const store0 = sha(readFileSync(h.store));
   const tokens0 = tok.digest();
   const world = await worldExcept('zt_none');
-  const bad = ['work', 'zeusi', 'ACME', 'the team', '', '%', '_', `${N};--`, `${N} `, `${N}_r`, `${N}_w`, `zt_${'a'.repeat(27)}`, "zt_'x", 'zeusi_tenants', 'public'];
+  const bad = ['work', 'zeusi', 'WORK', 'Work', '', '%', '_', `${N};--`, `${N} `, `${N}_r`, `${N}_w`, `zt_${'a'.repeat(27)}`, "zt_'x", 'zeusi_tenants', 'public'];
   for (const id of bad) {
     for (const apply of [false, true]) {
       const n = h.audits.length;
@@ -641,8 +641,8 @@ test('U4 gate 1 (KTD2): team, zeusi and malformed ids are refused in dry run and
     }
   }
   assert.deepEqual([h.calls.preflight, h.calls.asked.length, h.calls.open, h.calls.count.length, h.calls.revoke.length, h.calls.deleted.length], [0, 0, 0, 0, 0, 0]);
-  assert.ok(h.err.some((l) => l === 'workspaces delete: refused: work is the team workspace; it is never deleted'));
-  assert.ok(h.err.some((l) => l === 'workspaces delete: refused: zeusi is the zeusi schema; it is never deleted'));
+  assert.ok(h.err.some((l) => l === 'workspaces delete: refused: work is the Sovra team workspace; it is never deleted'));
+  assert.ok(h.err.some((l) => l === 'workspaces delete: refused: zeusi is the Sovra schema; it is never deleted'));
   assert.ok(h.err.every((l) => !l.includes(N) && !l.includes("'x")), 'a refused input is never echoed');
   assert.deepEqual(h.out, []);
   assert.equal(sha(readFileSync(h.store)), store0, 'the OAuth store is untouched');
@@ -651,7 +651,7 @@ test('U4 gate 1 (KTD2): team, zeusi and malformed ids are refused in dry run and
   assert.ok(await tok.verifies());
   assert.equal(await worldExcept('zt_none'), world, 'the database is untouched');
   assert.equal(deleteRefusal({ tenantId: 'work', apply: false, confirm: undefined, iTookASnapshot: false, iKnowThisIsMain: false }, true),
-    'refused: work is the team workspace; it is never deleted');
+    'refused: work is the Sovra team workspace; it is never deleted');
 });
 
 test('U4 gate 2 (KTD7, KTD8): --confirm, --i-took-a-snapshot and --i-know-this-is-main go with --apply only; --apply needs --i-took-a-snapshot', async () => {
@@ -713,7 +713,7 @@ test('U4 typed confirmation (KTD7): no terminal refuses; asked once, only after 
   assert.deepEqual(await traces(T), ZERO_TRACES);
 });
 
-test('U4 apply (KTD4, R3-R5): revokeTenant(target) before and after ONE transaction; target grants dead; neighbour, the team, legacy grants and the assistant token intact; audit ok', async () => {
+test('U4 apply (KTD4, R3-R5): revokeTenant(target) before and after ONE transaction; target grants dead; neighbour, Sovra, legacy grants and the assistant token intact; audit ok', async () => {
   const T = await fullWorkspace();
   const N = await fullWorkspace();
   const h = harness();
@@ -730,11 +730,11 @@ test('U4 apply (KTD4, R3-R5): revokeTenant(target) before and after ONE transact
   assert.ok(!h.calls.revoke.includes('work'));
   assert.deepEqual(h.calls.deleted, [[T, false]], 'one database transaction, no dry run');
   assert.deepEqual(live(h, tg), [false, false], 'the target grants no longer authenticate');
-  assert.deepEqual(live(h, kept), [true, true, true], 'the neighbour, the work tenant and legacy work grants still do');
+  assert.deepEqual(live(h, kept), [true, true, true], 'the neighbour, Sovra and legacy Sovra grants still do');
   assert.equal(tok.digest(), tokens0, 'the assistant tokens file is untouched');
   assert.ok(await tok.verifies(), 'the assistant token still verifies');
   assert.deepEqual(await traces(T, oids), ZERO_TRACES, 'no orphan');
-  assert.equal(await worldExcept(T), world, 'the neighbour, the work tenant and everything else are byte-identical');
+  assert.equal(await worldExcept(T), world, 'the neighbour, Sovra and everything else are byte-identical');
   assert.equal(h.audits.length, 1);
   const a = h.audits[0]!;
   assert.deepEqual([a['action'], a['outcome'], a['tenant_id'], a['github_subject'], a['grant_hash'], a['request_id']], ['workspace_delete', 'ok', T, null, null, null]);
@@ -959,9 +959,9 @@ const noOwner = (out: string) => !out.includes('wsdelFakeOwnerPw') && !/postgres
 
 test('U5 CLI: every offline refusal happens before the service lookup; the owner URL is never printed; one audit line once the args parse', () => {
   for (const [args, re, audited] of [
-    [['work'], /refused: work is the team workspace; it is never deleted/, true],
-    [['work', '--apply', '--confirm', 'work', '--i-took-a-snapshot'], /refused: work is the team workspace/, true],
-    [['zeusi'], /refused: zeusi is the zeusi schema; it is never deleted/, true],
+    [['work'], /refused: work is the Sovra team workspace; it is never deleted/, true],
+    [['work', '--apply', '--confirm', 'work', '--i-took-a-snapshot'], /refused: work is the Sovra team workspace/, true],
+    [['zeusi'], /refused: zeusi is the Sovra schema; it is never deleted/, true],
     [['zt_short'], /refused: not a workspace id \(zt_ \+ 26 base32\)/, true],
     [[`${T_CLI}; DROP SCHEMA zeusi CASCADE`], /refused: not a workspace id/, true],
     [[], /usage: workspaces delete <zt_id>/, false],

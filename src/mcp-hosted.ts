@@ -8,7 +8,7 @@
 //   2. path: OAuth routes (src/mcp-oauth.ts; 503 when
 //      OAuth is not configured, 404 when the
 //      handler has no OAuth at all), GET/HEAD /favicon.png and
-//      /favicon.svg (listing icons, unauthenticated), /mcp, else 404. 6. scope: a read token calling zeusi_log_decision /
+//      /favicon.svg (listing icons, unauthenticated), GET/HEAD /.well-known/glama.json (Glama claim, unauthenticated), /mcp, else 404. 6. scope: a read token calling zeusi_log_decision /
 //   3. auth (src/mcp-auth.ts): 503 when        log_decision (also inside a batch) -> generic 401.
 //      the tokens file is not configured,   7. limits: 60/min per token and 300/min global over
 //      401 for every auth failure, 429         every MCP message (initialize, tools/list,
@@ -21,11 +21,16 @@
 //
 // Workspaces (open sign-up, docs/plans/2026-11-18-open-signup-workspaces-plan.md KTD8): the
 // principal's tenant comes only from the server's own records (static tokens and legacy grants:
-// team). A personal tenant must be class read, the router must be configured and the workspace
+// work). A personal tenant must be class read, the router must be configured and the workspace
 // active (else 403 {"error":"forbidden"}, nothing echoed; a catalog failure is 503). Its requests
-// read ONLY that workspace (src/tenants.ts TenantRouter.open per tool call), never the team read
-// service: no write service, no query embeddings (lexical only), a per-workspace feedback ledger.
+// read ONLY that workspace (src/tenants.ts TenantRouter.open per tool call), never the Sovra read
+// service: no write service, no embeddings API client (`embeddings: () => null`; an encrypted workspace's search may
+// use the process's in-process local model, src/local-embed.ts), a per-workspace feedback ledger.
 // No header or parameter of the request can choose or change the workspace.
+//
+// Web dashboard (docs/plans/2026-12-03-memory-dashboard.md KTD3): /app and /app/* go to src/dashboard-routes.ts when
+// it is configured (else 404, as before). It reads only its own session cookie, never the Authorization header; /mcp
+// below reads only the Authorization header, never that cookie.
 //
 // Own-workspace writes (docs/plans/2026-11-18-workspace-write-import-plan.md KTD7): the tools in
 // WORKSPACE_WRITE_TOOL_NAMES (also inside a batch) from any principal that is not a personal grant with
@@ -50,17 +55,24 @@ import type { WorkspaceWrites } from './workspace-write.ts';
 import type { Db } from './db.ts';
 import { defaultFeedbackPath } from './feedback.ts';
 import { SlidingWindowLimiter } from './rate-limit.ts';
-import { ICON_PNG_PATH, ICON_SVG_PATH, WORKSPACE_UNAVAILABLE } from './about.ts';
+import { GLAMA_CLAIM_BODY, GLAMA_CLAIM_PATH, ICON_PNG_PATH, ICON_SVG_PATH, WORKSPACE_UNAVAILABLE } from './about.ts';
 import { ICON_PNG_BYTES, ICON_SVG_BYTES } from './brand-icons.ts';
 import { WORK_TENANT, TENANT_ID_RE } from './tenant-ddl.ts';
 import { proveSessionWrap, type B1Cache, type WrapProof } from './b1-cache.ts';
+import type { LocalEmbedder } from './local-embed.ts';
 import { PLAIN_READ, readRouteFor, ReadRouteRefused, type ReadRoute } from './read-route.ts';
+import type { Dashboard } from './dashboard-routes.ts';
 
 export const HSTS_VALUE = 'max-age=31536000';
 /** Unauthenticated listing icons (MCP initialize / OAuth logo_uri). Exact paths only; no directory listing. */
 const BRAND_ICONS: Readonly<Record<string, { body: Buffer; type: string }>> = {
   [ICON_PNG_PATH]: { body: ICON_PNG_BYTES, type: 'image/png' },
   [ICON_SVG_PATH]: { body: ICON_SVG_BYTES, type: 'image/svg+xml' },
+};
+/** Unauthenticated Glama claim. Same routing as the icons: exact path, GET/HEAD only, before /mcp auth. */
+const PUBLIC_FILES: Readonly<Record<string, { body: Buffer; type: string }>> = {
+  ...BRAND_ICONS,
+  [GLAMA_CLAIM_PATH]: { body: Buffer.from(GLAMA_CLAIM_BODY, 'utf8'), type: 'application/json' },
 };
 const ICON_HEADERS = {
   'cache-control': 'public, max-age=86400',
@@ -82,14 +94,22 @@ export interface WorkspaceWriteLimits {
   preview: number;
   commit: number;
   sync: number;
+  /** zeusi_import_upload calls (docs/plans/2026-12-01-bulk-import-preview.md KTD10): a 20 MB upload is about 30 calls. */
+  upload: number;
+  /** zeusi_vault_upsert calls: a catch-up of a few hundred notes is a few batches; a nightly run is one or two. */
+  vault: number;
 }
-export const WORKSPACE_WRITE_LIMITS: WorkspaceWriteLimits = { preview: 20, commit: 10, sync: 30 };
+export const WORKSPACE_WRITE_LIMITS: WorkspaceWriteLimits = { preview: 20, commit: 10, sync: 30, upload: 60, vault: 30 };
 export const WORKSPACE_WRITE_WINDOW_MS = 60 * 60_000;
-const WS_ACTION: Readonly<Record<string, { key: keyof WorkspaceWriteLimits; audit: WsAuditAction }>> = {
+/** Every write tool's limit key and audit action: keyed by WORKSPACE_WRITE_TOOL_NAMES, so a tool without an entry does not compile. */
+const WS_ACTION: Readonly<Record<(typeof WORKSPACE_WRITE_TOOL_NAMES)[number], { key: keyof WorkspaceWriteLimits; audit: WsAuditAction }>> = {
   zeusi_import_preview: { key: 'preview', audit: 'import_preview' },
   zeusi_import_commit: { key: 'commit', audit: 'import_commit' },
   zeusi_sync_batch: { key: 'sync', audit: 'sync' },
+  zeusi_import_upload: { key: 'upload', audit: 'import_upload' },
+  zeusi_vault_upsert: { key: 'vault', audit: 'vault_upsert' },
 };
+const wsAction = (n: string) => (WS_ACTION as Readonly<Record<string, { key: keyof WorkspaceWriteLimits; audit: WsAuditAction }>>)[n]!;
 
 export interface HostedOptions {
   /** Base deps; toolClass, tokenId and observe are set per request from the token. */
@@ -114,7 +134,7 @@ export interface HostedOptions {
   oauth?: OAuthSetup | undefined;
   /**
    * Personal workspaces (src/tenants.ts TenantRouter). Unset: every personal principal gets 403
-   * (fail closed); the team principals are unaffected.
+   * (fail closed); Sovra principals are unaffected.
    */
   tenants?: TenantRoutes | undefined;
   /**
@@ -129,6 +149,14 @@ export interface HostedOptions {
    * the sealed read route is answered WORKSPACE_UNAVAILABLE (nothing is read).
    */
   cache?: B1Cache | undefined;
+  /** The web dashboard under /app (src/dashboard-routes.ts). Unset: /app answers 404 like any unknown path. */
+  dashboard?: Dashboard | undefined;
+  /**
+   * The process's one local embedder (src/local-embed.ts; docs/plans/2026-12-04-local-semantic-personal.md KTD11), carried
+   * by the sealed read route only. Unset: sealed search is a word search with the switch-off notice. Never an
+   * embeddings API client: personal deps keep `embeddings: () => null`.
+   */
+  localEmbed?: LocalEmbedder | undefined;
 }
 
 /** The request side of src/tenants.ts TenantRouter (injected; tests may wrap it). */
@@ -139,10 +167,10 @@ export interface TenantRoutes {
   encState(tenantId: string): Promise<{ status: string; encState: string }>;
 }
 
-/** The feedback ledger of one personal workspace: beside the team ledger, never in it. */
-export function workspaceFeedbackPath(teamFeedbackPath: string, tenantId: string): string {
+/** The feedback ledger of one personal workspace: beside the Sovra ledger, never in it. */
+export function workspaceFeedbackPath(workFeedbackPath: string, tenantId: string): string {
   if (!TENANT_ID_RE.test(tenantId)) throw new Error('not a workspace id');
-  return join(dirname(teamFeedbackPath), 'workspaces', tenantId, 'search-feedback.jsonl');
+  return join(dirname(workFeedbackPath), 'workspaces', tenantId, 'search-feedback.jsonl');
 }
 
 interface Ctx {
@@ -223,8 +251,16 @@ export function createHostedHandler(o: HostedOptions): (req: IncomingMessage, re
       ctx.errorClass = await o.oauth.server.handle(path, req, res, clientIp(req), ctx.requestId);
       return;
     }
-    const icon = BRAND_ICONS[path];
-    if (icon) {
+    if (o.dashboard && (path === '/app' || path.startsWith('/app/'))) {
+      ctx.errorClass = await o.dashboard.handle(path, req, res, clientIp(req), (c) => {
+        ctx.hits = c.hits;
+        ctx.withheld = c.withheld;
+        ctx.redacted = c.redacted;
+      });
+      return;
+    }
+    const pub = PUBLIC_FILES[path];
+    if (pub) {
       if (req.method !== 'GET' && req.method !== 'HEAD') {
         ctx.errorClass = 'bad_request';
         respond(res, 405, undefined, { allow: 'GET, HEAD' });
@@ -233,10 +269,10 @@ export function createHostedHandler(o: HostedOptions): (req: IncomingMessage, re
       if (res.headersSent) return;
       res.writeHead(200, {
         ...ICON_HEADERS,
-        'content-type': icon.type,
-        'content-length': icon.body.length,
+        'content-type': pub.type,
+        'content-length': pub.body.length,
       });
-      res.end(req.method === 'HEAD' ? undefined : icon.body);
+      res.end(req.method === 'HEAD' ? undefined : pub.body);
       return;
     }
     if (path !== '/mcp') {
@@ -342,7 +378,7 @@ export function createHostedHandler(o: HostedOptions): (req: IncomingMessage, re
       if (retry > 0) {
         for (const n of new Set(wsCalls)) {
           try {
-            o.wsAudit?.({ requestId: ctx.requestId, subject: p.subject ?? null, tenantId: p.tenant, grantId: p.tokenId, action: WS_ACTION[n]!.audit, outcome: 'rate_limited' });
+            o.wsAudit?.({ requestId: ctx.requestId, subject: p.subject ?? null, tenantId: p.tenant, grantId: p.tokenId, action: wsAction(n).audit, outcome: 'rate_limited' });
           } catch { /* the audit never changes the answer */ }
         }
         ctx.errorClass = 'rate_limited';
@@ -375,7 +411,7 @@ export function createHostedHandler(o: HostedOptions): (req: IncomingMessage, re
       // A write grant on a server with writes off: the tools answer "not available"; audited here.
       for (const n of new Set(wsCalls)) {
         try {
-          o.wsAudit?.({ requestId: ctx.requestId, subject: p.subject ?? null, tenantId: p.tenant, grantId: p.tokenId, action: WS_ACTION[n]!.audit, outcome: 'writes_off' });
+          o.wsAudit?.({ requestId: ctx.requestId, subject: p.subject ?? null, tenantId: p.tenant, grantId: p.tokenId, action: wsAction(n).audit, outcome: 'writes_off' });
         } catch { /* never changes the answer */ }
       }
     }
@@ -413,7 +449,7 @@ export function createHostedHandler(o: HostedOptions): (req: IncomingMessage, re
         if (!o.cache) throw new Error('no B1 cache on this server');
         proof = proveSessionWrap(sessionUnlock(req), { tenant: p.tenant, grantId: p.tokenId });
         if (!proof) throw new ReadRouteRefused('locked');
-        return { kind: 'sealed', proof, cache: o.cache };
+        return { kind: 'sealed', proof, cache: o.cache, ...(o.localEmbed ? { embed: o.localEmbed } : {}) };
       })();
       return routeP;
     };

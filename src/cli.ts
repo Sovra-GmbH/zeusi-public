@@ -4,7 +4,7 @@
 // Two connection paths (PLAN.md KTD11):
 //   * ROLE commands connect through a pg_service.conf section (default zeusi_ingest)
 //     with the password from the Keychain item zeusi-neon-<role> or ~/.pgpass.
-//   * OWNER commands (owner only: migrate, prove, embed-smoke, wall allow) read the
+//   * OWNER commands (the owner only: migrate, prove, embed-smoke, wall allow) read the
 //     owner URL from .env.local. .env.local is loaded ONLY for these commands.
 //
 // Opt-in transport (src/transport.ts): ZEUSI_TRANSPORT=serverless sends `search` and
@@ -118,7 +118,7 @@ zeusi-neon-<role> or ~/.pgpass; --service <name> overrides the default ${DEFAULT
         that saved preview exactly. Vault files only, no database; then zeusi ingest vault.
   ingest hq-sync [--full|--incremental] (--dry-run | --real) [--config <f>] [--service <name>] [--verbose]
         The same importer, gates and refusals for the Zeus HQ export folder (the
-        zeus_memory sources: <root>/<project>/YYYY-MM-DD-<slug>.md, docs/hq-sync.md).
+        zeus_memory sources: <root>/<project>/YYYY-MM-DD-<slug>.md, docs/zeus-hq-sync.md).
         source_kind zeus_memory, uris hq:<project>/<file>, ingest_runs importer hq-sync.
         Then decision / memory entries WITH the explicit header block (Decision: / Type: rule|focus)
         become zeusi.decisions / zeusi.facts rows (importer hq-sync-structured, uris hq:<project>/entry/<id>):
@@ -151,7 +151,7 @@ zeusi-neon-<role> or ~/.pgpass; --service <name> overrides the default ${DEFAULT
         --config limits the project folders to the zeus_memory sources' project keys.
   embed --estimate [--config <sources.toml>] [--notes-per-day <n>]
         Offline, count-only cost estimate: dry-run importer over the vault (read-only,
-        no DB, no network): (a) current wall, (b) upper bound with the ClientCo-named hard
+        no DB, no network): (a) current wall, (b) upper bound with the CLIENT-named hard
         rules lifted, total x2 safety factor vs the $5 cap, monthly steady state.
   embed --dry-run [--limit <n>] [--cap-usd <x>] [--service <name>]
         Connect as zeusi_ingest: pending chunks, reuse, tokens and worst-case cost. No
@@ -240,7 +240,7 @@ Personal-workspace writer roles (operator; docs/hosting.md "Workspace writes"):
         a failure rolls back everything and the state does not move. Counts only, never a value.
   workspaces delete <zt_id> [--admin-service <name>] [--file <oauth store>] [--audit-file <f>]
                     [--apply --confirm <zt_id> --i-took-a-snapshot [--i-know-this-is-main]]
-        Remove ONE personal workspace (operator; docs/hosting.md step 8c). Never team or
+        Remove ONE personal workspace (operator; docs/hosting.md step 8c). Never work or
         zeusi: refused, like any id that is not zt_ + 26 base32, before anything is read. Dry run
         by default: OAuth grants to revoke, its zeusi_tenants rows, schema tables and rows, roles;
         counts and names only, nothing changed. --apply (with --confirm <zt_id>, or the id typed
@@ -251,7 +251,7 @@ Personal-workspace writer roles (operator; docs/hosting.md "Workspace writes"):
         if anything outside the schema would go too), then revokes again. Idempotent. Assistant
         tokens are never touched. One audit line on stderr (--audit-file appends it too).
 
-Owner commands (owner only; owner URL from .env.local):
+Owner commands (the owner only; owner URL from .env.local):
   migrate [--dry-run] [--i-took-a-snapshot]
         Apply migrations/NNNN_*.sql over the DIRECT URL. --i-took-a-snapshot is
         required once the DB already has migrations (take the Neon snapshot first).
@@ -534,7 +534,7 @@ async function main(argv: string[]): Promise<number> {
         console.log(formatVaultResult(r, (await loadWall(db)).rules, false, profile));
         if (r.status === 'locked') return 0; // another run is in progress: nothing done, not an error
         // hq-sync (Fix PR B): headed decision / memory entries of the admitted notes -> decisions / facts.
-        const s = hq && r.status === 'ok' ? await extractHqStructured(db, { mode: r.mode, host: 'testhost' }) : null;
+        const s = hq && r.status === 'ok' ? await extractHqStructured(db, { mode: r.mode, host: 'mini' }) : null;
         if (s) {
           console.log(formatHqStructuredResult(s));
           if (s.status === 'ok_partial') console.log('\n*** OWNER: some headed entries were skipped (unknown_person: add the person with zeusi people add; conflict: an entry was edited after it was stored, or entries were reordered; nothing was updated). ***');

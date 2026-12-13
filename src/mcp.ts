@@ -1,5 +1,5 @@
 #!/usr/bin/env node
-// `your-zeusi-mcp` (node dist/mcp.js): the Zeusi MCP connector (docs/mcp.md).
+// `zeusi-mcp` (node dist/mcp.js): the Zeusi MCP connector (docs/mcp.md).
 //
 //   zeusi-mcp                                  stdio (default; what MCP clients spawn)
 //   zeusi-mcp --write-service zeusi_decision   also enables zeusi_log_decision (zeusi_box_decision;
@@ -17,12 +17,12 @@
 //                                              ZEUSI_OAUTH_SIGNING_KEY are set; issuer https://<first
 //                                              --public-host>. Read-only grants. Never on --http.
 //             [--tenant-service zeusi_tenant_rt --tenant-admin-service zeusi_tenant_admin]
-//                                              open sign-up: personal workspaces for every non-operator
+//                                              open sign-up: personal workspaces for every non-Sovra
 //                                              GitHub identity (src/tenants.ts), plain pg over TCP, the
 //                                              passwords from PGPASSFILE (scripts/fly-entrypoint.sh). Both
 //                                              or neither; any startup miss (incl. a -pooler host: they
 //                                              need the DIRECT endpoint) turns sign-up off with one
-//                                              WORKSPACE SIGN-UP OFF: line (the team sign-in and bearer
+//                                              WORKSPACE SIGN-UP OFF: line (Sovra sign-in and bearer
 //                                              tokens unaffected).
 //
 // stdout belongs to the MCP protocol on stdio; diagnostics go to stderr and never carry
@@ -41,13 +41,18 @@ import { connectService, type Db } from './db.ts';
 import { runMain } from './fatal.ts';
 import { Authenticator } from './mcp-auth.ts';
 import { createHostedHandler } from './mcp-hosted.ts';
+import { DashboardData } from './dashboard-data.ts';
+import { createDashboard, loadAssets } from './dashboard-routes.ts';
+import { DashboardSessions, webSignin } from './dashboard-session.ts';
 import { OAUTH_ENV_VARS, oauthFromEnv } from './mcp-oauth.ts';
 import { enrollAuditSink } from './enroll-audit.ts';
 import { encryptionMode } from './workspace-keys.ts';
 import { PGPASSFILE_ENV, readPgpass } from './keychain.ts';
 import { createMcpState, createZeusiMcpServer, DEFAULT_DECISION_DAYS, MAX_DECISION_DAYS, purgeQueries, WRITE_ROLE, WRITE_SERVICE_ENV, type McpDeps, type McpState } from './mcp-server.ts';
 import { B1Cache } from './b1-cache.ts';
-import { b1IndexHook } from './b1-index.ts';
+import { b1IndexHook, type HookStats } from './b1-index.ts';
+import { localEmbedFromEnv, localEmbedStartupStatus, type LocalEmbedder } from './local-embed.ts';
+import type { IndexHookFactory } from './write-route.ts';
 import { TOKENS_PATH_ENV } from './mcp-tokens.ts';
 import { resolveService, SEARCH_SERVICE } from './service.ts';
 import { auditSink } from './signin-audit.ts';
@@ -61,7 +66,7 @@ export const DEFAULT_HTTP_PORT = 8787;
 /** --hosted binds the Fly-internal address: all IPv4 (default) or all IPv6 interfaces. */
 export const HOSTED_BINDS = ['0.0.0.0', '::'] as const;
 export const DEFAULT_HOSTED_PORT = 8080;
-export const DEFAULT_PUBLIC_HOSTS = ['mcp.zeusi.dev'] as const;
+export const DEFAULT_PUBLIC_HOSTS = ['mcp.zeusi.dev', 'example.fly.dev'] as const;
 export const DEFAULT_DATA_DIR = '/data';
 /**
  * --hosted preview work root (review P1-1 of #32): on the machine's root disk, never on the data
@@ -249,9 +254,9 @@ export const poolerReason = (service: string) =>
  * "Workspaces"): the service resolves, its user= is exactly `login`, its host is NOT a connection
  * pooler (the router's session-level SET ROLE / search_path would leak to the next client of a
  * pooled server connection: docs/plans/2026-11-18-tenant-session-reset-first-run-plan.md U2), and
- * PGPASSFILE has a matching line. Any miss: the caller turns sign-up off (the team unaffected). Reasons
+ * PGPASSFILE has a matching line. Any miss: the caller turns sign-up off (Sovra unaffected). Reasons
  * name services, logins and env var names, never a value, host or password. The password is not kept.
- * Only the two workspace logins get the pooler check: the team read and decision services keep
+ * Only the two workspace logins get the pooler check: the Sovra read and decision services keep
  * working on the pooler (they never change session state).
  */
 export function hostedTenantPreflight(service: string, login: string, env: NodeJS.ProcessEnv, home?: string): WritePreflight {
@@ -288,7 +293,7 @@ export interface TenantSignupSetup {
 /**
  * --hosted: decide personal-workspace sign-up at startup (offline; nothing connects here). Both
  * workspace services must pass hostedTenantPreflight (incl. the pooler refusal), else sign-up and
- * workspace routing stay OFF with one loud line; the team sign-in, bearer tokens and the team
+ * workspace routing stay OFF with one loud line; Sovra sign-in, bearer tokens and the Sovra
  * read / decision services are unaffected either way.
  */
 export function tenantSignupSetup(
@@ -301,7 +306,7 @@ export function tenantSignupSetup(
     const reason = !rt.ok ? rt.reason : !admin.ok ? admin.reason : '';
     return {
       signup: 'off (refused at startup)',
-      log: `zeusi-mcp: WORKSPACE SIGN-UP OFF: refused at startup: ${reason}. Personal workspaces are not served; the team sign-in unaffected.`,
+      log: `zeusi-mcp: WORKSPACE SIGN-UP OFF: refused at startup: ${reason}. Personal workspaces are not served; Sovra sign-in unaffected.`,
     };
   }
   const rtService = a.tenantService;
@@ -319,13 +324,17 @@ export function tenantSignupSetup(
 /**
  * C7 KTD4 + KTD12 (D13): the OAuth store's session-end hook of the hosted server. Every ended session (revoke, client
  * revoke, revokeAll, revokeTenant, a reused refresh, an offline revoke picked up at the next re-read) evicts every
- * cached copy of that workspace at once and drops the grant's feedback memo. Exported so the test harness wires the
- * same function (test/helpers/hosted-tenants.ts).
+ * cached copy of that workspace at once and drops the grant's feedback memo. Review r1 P2-3 of #69: it also drops the
+ * grant's open uploads and previews (WorkspaceWrites.endSession) when workspace writes are on. Exported so the test
+ * harness wires the same function (test/helpers/hosted-tenants.ts).
  */
-export function sessionEndHook(cache: B1Cache, state: McpState): (e: { grantId: string; tenant: string }) => void {
+export function sessionEndHook(
+  cache: B1Cache, state: McpState, writes?: Pick<WorkspaceWrites, 'endSession'> | undefined,
+): (e: { grantId: string; tenant: string }) => void {
   return (e) => {
     cache.evictTenant(e.tenant);
     purgeQueries(state, e.grantId);
+    writes?.endSession(e.grantId);
   };
 }
 
@@ -385,11 +394,21 @@ export function workDirProblem(w: WorkspaceWorkDir, statfs: (p: string) => { typ
  * docs/plans/2026-11-18-workspace-write-import-plan.md KTD3). The writer service must pass the same
  * check as the other workspace logins (login, NOT a -pooler host, a PGPASSFILE line), and sign-up must
  * be on (the writer's catalog check is the router's). Any miss: writes OFF with one loud line; reads,
- * sign-up and the team are unaffected.
+ * sign-up and Sovra are unaffected.
  */
+/**
+ * The sealed write route's index hook factory (C7 KTD8; docs/plans/2026-12-04-local-semantic-personal.md KTD9): the REAL
+ * B1 hook bound to each call's session key, with the process's one local embedder (none: no vectors, every passage
+ * queued in the index's todo). The one wiring both the server and the hosted test harness use.
+ */
+export function sealedIndexHook(embedder: LocalEmbedder | undefined, stats?: HookStats): IndexHookFactory {
+  return (key) => b1IndexHook(key, stats, embedder ? { embedder } : undefined);
+}
+
 export function workspaceWriteSetup(
   a: Pick<McpArgs, 'tenantWriterService'>, env: NodeJS.ProcessEnv, connect: (service: string) => Promise<Db>,
   router: TenantRouter | undefined, work: WorkspaceWorkDir, audit?: ReturnType<typeof wsAuditSink>, home?: string,
+  embedder?: LocalEmbedder,
 ): WorkspaceWriteSetup {
   if (!a.tenantWriterService) return { status: 'off (no --tenant-writer-service)' };
   if (!router) {
@@ -399,14 +418,14 @@ export function workspaceWriteSetup(
   if (!pf.ok) {
     return {
       status: 'off (refused at startup)',
-      log: `zeusi-mcp: WORKSPACE WRITES OFF: refused at startup: ${pf.reason}. Personal workspaces stay read-only; the team unaffected.`,
+      log: `zeusi-mcp: WORKSPACE WRITES OFF: refused at startup: ${pf.reason}. Personal workspaces stay read-only; Sovra unaffected.`,
     };
   }
   const wd = workDirProblem(work);
   if (wd) {
     return {
       status: 'off (refused at startup)',
-      log: `zeusi-mcp: WORKSPACE WRITES OFF: refused at startup: ${wd}. Personal workspaces stay read-only; the team unaffected.`,
+      log: `zeusi-mcp: WORKSPACE WRITES OFF: refused at startup: ${wd}. Personal workspaces stay read-only; Sovra unaffected.`,
     };
   }
   let writes: WorkspaceWrites;
@@ -417,12 +436,15 @@ export function workspaceWriteSetup(
   const writer = new TenantWriter({ connectWriter: () => connect(service), check: (t) => fresh.check(t) });
   try {
     // C6 KTD2: the write route reads enc_state with the same uncached runtime router (one reader).
-    // C7 KTD8: the real B1 index hook of the sealed write route (a factory bound to each call's session key).
-    writes = new WorkspaceWrites({ workRoot: work.root, openWrite: (t) => writer.open(t), encState: (t) => fresh.encState(t), audit, indexHook: (key) => b1IndexHook(key) });
+    // C7 KTD8: the real B1 index hook of the sealed write route (a factory bound to each call's session key), with the
+    // process's one local embedder (docs/plans/2026-12-04-local-semantic-personal.md KTD9; off: a disabled one).
+    writes = new WorkspaceWrites({
+      workRoot: work.root, openWrite: (t) => writer.open(t), encState: (t) => fresh.encState(t), audit, indexHook: sealedIndexHook(embedder),
+    });
   } catch {
     return {
       status: 'off (refused at startup)',
-      log: 'zeusi-mcp: WORKSPACE WRITES OFF: refused at startup: the workspace import dir could not be prepared. Personal workspaces stay read-only; the team unaffected.',
+      log: 'zeusi-mcp: WORKSPACE WRITES OFF: refused at startup: the workspace import dir could not be prepared. Personal workspaces stay read-only; Sovra unaffected.',
     };
   }
   return { writes, status: 'on (own workspace, preview first)' };
@@ -466,10 +488,15 @@ async function main(argv: string[]): Promise<void> {
     const audit = auditSink({ file: join(ledgers, 'signin-audit.jsonl') });
     const wsAudit = wsAuditSink({ file: join(ledgers, 'workspace-write-audit.jsonl') });
     const connect = (service: string) => connectService(service, { env: process.env });
+    // Meaning search for encrypted personal workspaces (docs/plans/2026-12-04-local-semantic-personal.md R14): ONE local
+    // embedder per process, shared by the write hook and the sealed read route; nothing loads before its first use.
+    const local = localEmbedFromEnv(process.env);
+    if (local.log) process.stderr.write(`${local.log}\n`);
+    const meaning = await localEmbedStartupStatus(local);
     // Previews live off the data volume (review P1-1 of #32): refused at startup if they would share its filesystem.
     const wws = workspaceWriteSetup(a, process.env, connect, tenants?.router, {
       root: a.workspaceImportDir!, protect: [a.dataDir!, dirname(a.tokensPath!)],
-    }, wsAudit);
+    }, wsAudit, undefined, local.embedder);
     if (wws.log) process.stderr.write(`${wws.log}\n`);
     // C4 workspace keys (docs/plans/2026-11-18-c4-enroll.md KTD6): only with ZEUSI_WORKSPACE_ENCRYPTION=enroll
     // or on (C5 KTD13) AND personal workspaces on. Default off: the consent page and every flow are unchanged.
@@ -480,10 +507,14 @@ async function main(argv: string[]): Promise<void> {
     // C7 KTD3 + KTD4 (D13): ONE B1 cache per process; every ended session (revoke, client revoke, revokeAll,
     // revokeTenant, a reused refresh, an offline revoke) evicts its workspace and drops its feedback memo.
     const cache = new B1Cache();
+    // The web dashboard (docs/plans/2026-12-03-memory-dashboard.md): memory-only sessions; its GitHub sign-in runs inside
+    // the OAuth server (the same client and callback), so it exists only while OAuth is on.
+    const sessions = new DashboardSessions();
     const oauth = oauthFromEnv(process.env, {
+      web: webSignin(sessions, tenants?.dir),
       issuer: `https://${a.publicHosts![0]!}`, dataDir: a.dataDir!, tenants: tenants?.dir, audit, workspaceWrite: wws.writes !== undefined,
       encryption: keysOn && enc.mode !== 'off' ? { mode: enc.mode, catalog: tenants!.dir, audit: enrollAuditSink({ file: join(ledgers, 'enroll-audit.jsonl') }) } : undefined,
-      onSessionEnded: sessionEndHook(cache, state),
+      onSessionEnded: sessionEndHook(cache, state, wws.writes),
     });
     // An offline revoke is picked up at the next request (every cache use re-reads the store first) and at the
     // latest within 60 s here; the same timer applies the cache's idle TTL.
@@ -496,14 +527,21 @@ async function main(argv: string[]): Promise<void> {
     for (const k of OAUTH_ENV_VARS) delete process.env[k];
     const authenticator = new Authenticator({ tokensPath: a.tokensPath!, oauth: oauth.state === 'enabled' ? oauth.server : undefined });
     const allowedHosts = a.publicHosts!.flatMap((h) => (h.includes(':') ? [h] : [h, `${h}:443`]));
+    const assets = loadAssets();
+    const dashboard = createDashboard({
+      sessions, assets, data: new DashboardData({ deps: hostedDeps, tenants: tenants?.router, state }),
+      signin: oauth.state === 'enabled' ? (req, res, ip) => oauth.server.startWebSignin(req, res, ip) : undefined,
+    });
     const http = createServer(createHostedHandler({
-      deps: hostedDeps, state, authenticator, allowedHosts, oauth, tenants: tenants?.router, writes: wws.writes, wsAudit, cache,
+      deps: hostedDeps, state, authenticator, allowedHosts, oauth, tenants: tenants?.router, writes: wws.writes, wsAudit, cache, dashboard,
+      localEmbed: local.embedder,
     }));
+    const dashboardStatus = !assets ? 'off (bundle missing; /app answers 503)' : oauth.state === 'enabled' ? 'on' : 'off (needs oauth)';
     const tokens = authenticator.refresh().state === 'loaded' ? 'configured' : 'not_configured (static tokens answer 503)';
     const oauthStatus = oauth.state === 'enabled' ? (wws.writes ? 'on (read; personal grants also write their own workspace)' : 'on (read-only grants)') : `off (${oauth.reason}; OAuth routes answer 503)`;
     // Mode and status only: no host, no path, no secret.
     http.listen(a.port!, a.bind!, () => process.stderr.write(
-      `zeusi-mcp: hosted streamable HTTP on port ${a.port} (${writeService ? 'read + log_decision' : 'read-only'}); tokens ${tokens}; oauth ${oauthStatus}; sign-up ${signup}; workspace writes ${wws.status}; workspace keys ${keysOn ? (enc.mode === 'on' ? 'on (new workspaces born encrypted)' : 'enroll') : 'off'}\n`));
+      `zeusi-mcp: hosted streamable HTTP on port ${a.port} (${writeService ? 'read + log_decision' : 'read-only'}); tokens ${tokens}; oauth ${oauthStatus}; sign-up ${signup}; workspace writes ${wws.status}; workspace keys ${keysOn ? (enc.mode === 'on' ? 'on (new workspaces born encrypted)' : 'enroll') : 'off'}; dashboard ${dashboardStatus}; local meaning search ${meaning}\n`));
     return;
   }
 

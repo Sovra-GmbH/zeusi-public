@@ -34,11 +34,11 @@ const OLD = new Date('2026-01-05T10:00:00Z');
 const ALLOWED = [
   'Home.md', 'wiki/glossary.md', 'Work/handbook/2026-11-01-sample-decision.md', 'Work/research/plain.md',
   'Work/research/long-headingless.md', 'Work/research/clean-link.md', 'Work/product/overview.md',
-  'ClientCo/client-alpha.md', // 0010: ClientCo is admitted, scope clientco
+  'CLIENT/client-alpha.md', // 0010: ClientCo is admitted, scope clientco
 ].sort();
 /** Refused by the path gates: never listed (dirs) or never opened (files). */
 const PATH_GATED = [
-  'ClientCo/plankiva-probe.md', 'Work/plankiva', 'Work/intake', 'Work/ops/attic', 'Work/finance/weekly-pnl.md',
+  'CLIENT/plankiva-probe.md', 'Work/plankiva', 'Work/intake', 'Work/ops/attic', 'Work/finance/weekly-pnl.md',
   'Work/research/av-link.md', 'Work/linked-dir',
 ].sort();
 const WALLED = /plankiva|pnl|_archive|_inbox/i;
@@ -381,7 +381,7 @@ test('read-only: every open uses O_RDONLY|O_NOFOLLOW, the importer works on a ch
   }
 });
 
-test('wall: Plankiva (also under ClientCo/) / P&L / requests / symlink-to-PlankivaVault are never listed or opened, never inserted, quarantined by path hash only', async () => {
+test('wall: Plankiva (also under CLIENT/) / P&L / requests / symlink-to-PlankivaVault are never listed or opened, never inserted, quarantined by path hash only', async () => {
   const e = await fresh();
   try {
     const r = await e.run();
@@ -460,7 +460,7 @@ test('Northbank product notes: scope product when clean; quarantined otherwise, 
     const ov = (await notes(e.db)).find((n) => n.vault_path === 'Work/product/overview.md')!;
     assert.equal(ov.scope, 'product');
     assert.ok((await chunksOf(e.db, ov.vault_path)).every((c) => c.scope === 'product'));
-    assert.ok((await notes(e.db)).filter((n) => !n.vault_path.includes('product') && !n.vault_path.startsWith('ClientCo/') && !n.vault_path.startsWith('Work/product')).every((n) => n.scope === 'work'));
+    assert.ok((await notes(e.db)).filter((n) => !n.vault_path.includes('product') && !n.vault_path.startsWith('CLIENT/') && !n.vault_path.startsWith('Work/product')).every((n) => n.scope === 'work'));
 
     const path = 'Work/products/product/pricing.md';
     const q = (await quarantine(e.db)).filter((x) => x.source_uri.startsWith(`vault:${path}`));
@@ -517,7 +517,7 @@ test('guards: missing root or an emptied vault fails the run and deletes nothing
   const e = await fresh();
   try {
     await e.run();
-    for (const name of ['Work', 'wiki', 'Home.md', 'ClientCo']) rmSync(join(e.vault, name), { recursive: true, force: true });
+    for (const name of ['Work', 'wiki', 'Home.md', 'CLIENT']) rmSync(join(e.vault, name), { recursive: true, force: true });
     const r = await e.run();
     assert.equal(r.status, 'failed');
     assert.match(r.error ?? '', /deletion guard/);
@@ -534,7 +534,7 @@ test('guards: missing root or an emptied vault fails the run and deletes nothing
   }
 });
 
-test('0010 dry-run hooks: dryRunWall + dryRunObserve agree with the counters; the 0009 wall gates ClientCo/, the current one admits it; refused outside dry runs', async () => {
+test('0010 dry-run hooks: dryRunWall + dryRunObserve agree with the counters; the 0009 wall gates the client folder, the current one admits it; refused outside dry runs', async () => {
   const e = await fresh();
   try {
     const tally = async (wall: ReturnType<typeof seedWall>) => {
@@ -550,9 +550,13 @@ test('0010 dry-run hooks: dryRunWall + dryRunObserve agree with the counters; th
     };
     const old = await tally(legacySeedWall());
     const now = await tally(seedWall());
-    assert.ok(old.some((o) => o.outcome === 'path_gated' && o.rel === 'ClientCo'), 'the 0009 wall gates the ClientCo folder');
-    assert.ok(now.some((o) => o.outcome === 'admitted' && o.rel === 'ClientCo/client-alpha.md' && o.scope === 'client'));
-    assert.ok(now.some((o) => o.outcome === 'path_gated' && o.rel === 'ClientCo/plankiva-probe.md'));
+    // The 0009 wall's client rules (migrations 0003/0004, lifted by 0010) name the first public release's example
+    // folder, ClientCo; the example client folder is CLIENT/ now. The old wall gated that folder, the current one admits it.
+    assert.equal(legacySeedWall().checkUri('vault:ClientCo/client-alpha.md').blocked, true, 'the 0009 wall gates the ClientCo folder');
+    assert.equal(seedWall().checkUri('vault:ClientCo/client-alpha.md').blocked, false, 'the current wall admits it');
+    assert.ok(old.length === now.length && old.every((o) => o.outcome !== 'admitted' || now.some((x) => x.rel === o.rel && x.outcome === 'admitted')), 'the old wall admits nothing the current one refuses');
+    assert.ok(now.some((o) => o.outcome === 'admitted' && o.rel === 'CLIENT/client-alpha.md' && o.scope === 'client'));
+    assert.ok(now.some((o) => o.outcome === 'path_gated' && o.rel === 'CLIENT/plankiva-probe.md'));
     await assert.rejects(importVault({ db: e.db, config: e.config, mode: 'full', home: e.dir, dryRunObserve: () => {} }), /dry runs only/);
     await assert.rejects(importVault({ db: e.db, config: e.config, mode: 'full', home: e.dir, dryRunWall: seedWall() }), /dry runs only/);
   } finally {
@@ -881,18 +885,18 @@ test('r1 MINOR-9 (r2 MINOR-2): scope mapping is case-insensitive (Work/products/
   }
 });
 
-test('0010: the ClientCo folder maps to scope clientco (note and chunks); case-insensitive; Plankiva under ClientCo/ (name, text, separators) stays out', async () => {
+test('0010: the ClientCo folder maps to scope clientco (note and chunks); case-insensitive; Plankiva under CLIENT/ (name, text, separators) stays out', async () => {
   const e = await fresh();
   try {
-    mkdirSync(join(e.vault, 'ClientCo/clientco-erp'), { recursive: true });
-    writeFileSync(join(e.vault, 'ClientCo/clientco-erp/plan.md'), '# ClientCo ERP\n\n## Scope\nclean synthetic ClientCo ERP plan.\n');
-    writeFileSync(join(e.vault, 'ClientCo/clientco-erp/word.md'), '# Sync\n\nsynthetic exclusion probe: Plankiva.\n');
-    writeFileSync(join(e.vault, 'ClientCo/clientco-erp/spaced.md'), '# Sync\n\nsynthetic exclusion probe: P l a n k i v a.\n');
+    mkdirSync(join(e.vault, 'CLIENT/client-erp'), { recursive: true });
+    writeFileSync(join(e.vault, 'CLIENT/client-erp/plan.md'), '# ClientCo ERP\n\n## Scope\nclean synthetic ClientCo ERP plan.\n');
+    writeFileSync(join(e.vault, 'CLIENT/client-erp/word.md'), '# Sync\n\nsynthetic exclusion probe: Plankiva.\n');
+    writeFileSync(join(e.vault, 'CLIENT/client-erp/spaced.md'), '# Sync\n\nsynthetic exclusion probe: P l a n k i v a.\n');
     setTimes(e.vault, OLD);
     const r = await e.run();
     assert.equal(r.status, 'ok');
     const all = await notes(e.db);
-    for (const p of ['ClientCo/client-alpha.md', 'ClientCo/clientco-erp/plan.md']) {
+    for (const p of ['CLIENT/client-alpha.md', 'CLIENT/client-erp/plan.md']) {
       const n = all.find((x) => x.vault_path === p);
       assert.ok(n, p);
       assert.equal(n.scope, 'client', p);
@@ -902,16 +906,16 @@ test('0010: the ClientCo folder maps to scope clientco (note and chunks); case-i
     assert.ok(!all.some((n) => /plankiva|word\.md|spaced\.md/i.test(n.vault_path)));
     const q = await quarantine(e.db);
     const rid = (p: string) => q.find((x) => x.source_uri === `vault:${p}`)?.rule_id;
-    assert.equal(rid('ClientCo/clientco-erp/word.md'), ruleId('plankiva', 'term'));
-    assert.equal(seedWall().rules.find((x) => x.id === rid('ClientCo/clientco-erp/spaced.md'))?.kind, 'regex');
-    assert.ok(q.some((x) => x.source_uri === pathQuarantineUri('ClientCo/plankiva-probe.md')));
+    assert.equal(rid('CLIENT/client-erp/word.md'), ruleId('plankiva', 'term'));
+    assert.equal(seedWall().rules.find((x) => x.id === rid('CLIENT/client-erp/spaced.md'))?.kind, 'regex');
+    assert.ok(q.some((x) => x.source_uri === pathQuarantineUri('CLIENT/plankiva-probe.md')));
     assert.equal(r.counts.by_scope['client'], 2);
     assert.deepEqual(await wallAudit(e.db), []);
   } finally {
     await e.close();
   }
-  // A source with scope = "client" maps its notes to clientco, and lower-case clientco/ is the same folder.
-  assert.equal(scopeFor('clientco/x.md', []), 'client');
+  // A source with scope = "client" maps its notes to clientco, and lower-case client/ is the same folder.
+  assert.equal(scopeFor('client/x.md', []), 'client');
   assert.equal(scopeFor('Work/x.md', [{ spec: { scope: 'client' } }]), 'client');
   assert.equal(scopeFor('Work/x.md', [{ spec: { scope: 'work' } }]), 'work');
   assert.equal(scopeFor('Work/product/x.md', []), 'product');
@@ -936,19 +940,19 @@ test('r1 MINOR-1 + leak class: audit output carries no uri; a non-zero audit pri
 test('0011: Plankiva notes (body, name, tag, ClientCo folder) never reach notes/chunks; currency and P&L notes are admitted', async () => {
   const e = await fresh();
   try {
-    mkdirSync(join(e.vault, 'ClientCo/clientco-erp'), { recursive: true });
+    mkdirSync(join(e.vault, 'CLIENT/client-erp'), { recursive: true });
     writeFileSync(join(e.vault, 'Work/research/probe-1n.md'), '# Sync\n\n## Notes\n\nsynthetic exclusion probe: Plaankiva joined.\n');
     writeFileSync(join(e.vault, 'Work/research/Plaankiva-sync.md'), 'clean synthetic text.\n');
     writeFileSync(join(e.vault, 'Work/research/tag-1n.md'), '---\ntags: [ops, Plaankiva]\n---\nclean synthetic text.\n');
-    writeFileSync(join(e.vault, 'ClientCo/clientco-erp/probe-1n.md'), '# ClientCo\n\nsynthetic probe P-l-a-n-k-i-v-a.\n');
-    writeFileSync(join(e.vault, 'ClientCo/clientco-erp/fx.md'), '# FX\n\nsynthetic CHF 1200 budget; P&L 2025: +3.2; book 7.\n');
+    writeFileSync(join(e.vault, 'CLIENT/client-erp/probe-1n.md'), '# ClientCo\n\nsynthetic probe P-l-a-n-k-i-v-a.\n');
+    writeFileSync(join(e.vault, 'CLIENT/client-erp/fx.md'), '# FX\n\nsynthetic CHF 1200 budget; P&L 2025: +3.2; book 7.\n');
     writeFileSync(join(e.vault, 'Work/research/price.md'), '# Price\n\nsynthetic list price $ 49 per seat; pnl 12.\n');
     setTimes(e.vault, OLD);
     const r = await e.run();
     assert.equal(r.status, 'ok', r.error ?? '');
     const paths = (await notes(e.db)).map((n) => n.vault_path);
-    for (const p of ['ClientCo/clientco-erp/fx.md', 'Work/research/price.md']) assert.ok(paths.includes(p), `${p} admitted`);
-    for (const p of ['Work/research/probe-1n.md', 'Work/research/Plaankiva-sync.md', 'Work/research/tag-1n.md', 'ClientCo/clientco-erp/probe-1n.md']) {
+    for (const p of ['CLIENT/client-erp/fx.md', 'Work/research/price.md']) assert.ok(paths.includes(p), `${p} admitted`);
+    for (const p of ['Work/research/probe-1n.md', 'Work/research/Plaankiva-sync.md', 'Work/research/tag-1n.md', 'CLIENT/client-erp/probe-1n.md']) {
       assert.ok(!paths.includes(p), `${p} not admitted`);
     }
     const plankiva = seedWall().rules.find((x) => x.kind === 'regex' && x.pattern === PROTECTED_VARIANTS_REGEX)!.id;

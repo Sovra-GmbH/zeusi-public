@@ -1,7 +1,9 @@
 // C7 parity (docs/plans/2026-11-19-c7-read-path.md KTD9, "Parity"): the same synthetic corpus, written through the
 // real write route into P (off), S (born on), V (prepared, verified) and D (on, relaxed to decrypting, every even
 // id decrypted by a decrypt-shaped UPDATE), gives the SAME tool output on every read tool, compared after
-// deleting query_id and generated_at only. P runs today's SQL (the PGlite oracle: real websearch_to_tsquery,
+// deleting query_id and generated_at only; zeusi_search's notice is pinned per route instead (the plain route says the
+// workspace is searched by keyword, never a missing key; the sealed route names its local meaning search, off here:
+// docs/plans/2026-12-04-local-semantic-personal.md R4). P runs today's SQL (the PGlite oracle: real websearch_to_tsquery,
 // ts_rank_cd); S, V and D run the sealed route (the app lexer over the B1 index). Scores are compared exactly.
 // Mutants (each turns a case red): rank with BM25 or any other function (search order / score differs); drop the
 // phrase fallback (a phrase decision is missing); skip negation in the query parser ('launch -pricing' differs);
@@ -10,7 +12,9 @@
 // dedupe differs); note_locks counted without the btrim rule (onboarding differs).
 import { test, before, after } from 'node:test';
 import assert from 'node:assert/strict';
+import { MEANING_OFF_NOTICE } from '../src/local-embed-copy.ts';
 import { noteLockItemCount } from '../src/onboarding.ts';
+import { PERSONAL_LEXICAL_NOTICE } from '../src/search.ts';
 import { C7_QUERIES, C7_TASKS, mcpHarness, normalised, readCalls, stable } from './helpers/c7-fixture.ts';
 import { toTsvector } from '../src/b1-lexer.ts';
 import { c7World, decryptingWorkspace, filledWorkspace, routedDeps, type C7World } from './helpers/c7-sealed.ts';
@@ -46,6 +50,14 @@ function sameAs(name: 'S' | 'V' | 'D', which: number[]): void {
     const p = out['P']![i] as { tool: string; args: unknown; isError: boolean; out: unknown };
     const x = out[name]![i] as typeof p;
     assert.equal(p.isError, false, `P ${p.tool} ${JSON.stringify(p.args)}: ${JSON.stringify(p.out).slice(0, 300)}`);
+    if (p.tool === 'zeusi_search') {
+      const { notice: pn, ...po } = p.out as { notice?: string };
+      const { notice: xn, ...xo } = x.out as { notice?: string };
+      assert.equal(pn, PERSONAL_LEXICAL_NOTICE, `P ${JSON.stringify(p.args)}: the plain route's keyword-search sentence, never the no-key one`);
+      assert.equal(xn, MEANING_OFF_NOTICE, `${name} ${JSON.stringify(p.args)}: the sealed route says meaning search is off (no local model here)`);
+      assert.deepEqual({ ...x, out: xo }, { ...p, out: po }, `${name}: ${p.tool} ${JSON.stringify(p.args)}`);
+      continue;
+    }
     assert.deepEqual(x, p, `${name}: ${p.tool} ${JSON.stringify(p.args)}`);
   }
 }

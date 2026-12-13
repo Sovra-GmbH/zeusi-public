@@ -4,7 +4,7 @@
 // Two ways in:
 //   connectService(name)  role connections (doctor, fact, wall report/audit, ...):
 //                         pg_service.conf section + Keychain / ~/.pgpass password.
-//   connectOwner(kind)    OWNER URL from .env.local — owner-only commands the operator runs
+//   connectOwner(kind)    OWNER URL from .env.local — owner-only commands the owner runs
 //                         (migrate, prove, embed-smoke, wall allow). Nothing else.
 
 import { TLSSocket } from 'node:tls';

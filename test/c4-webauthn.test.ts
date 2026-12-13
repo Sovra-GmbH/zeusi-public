@@ -21,17 +21,17 @@ import type { Db } from '../src/db.ts';
 import { Authenticator } from '../src/mcp-auth.ts';
 import { createHostedHandler } from '../src/mcp-hosted.ts';
 import { createMcpState, type McpDeps } from '../src/mcp-server.ts';
-import { CLAUDE_CALLBACK, OAuthServer, pkceChallenge, type WrapCatalog } from '../src/mcp-oauth.ts';
+import { CLAUDE_CALLBACK, OAuthServer, PASSKEY_LATE, passkeyUnlockRefusal, pkceChallenge, RECOVERY_NEXT_TIME, unlockRequired, type WrapCatalog } from '../src/mcp-oauth.ts';
 import type { GithubApi } from '../src/mcp-oauth-github.ts';
 import { OAuthStore } from '../src/mcp-oauth-store.ts';
-import { CONSENT_SCRIPT } from '../src/mcp-oauth-views.ts';
-import { enrollAuditSink } from '../src/enroll-audit.ts';
+import { CONSENT_SCRIPT, LOOPBACK_HINT } from '../src/mcp-oauth-views.ts';
+import { enrollAuditSink, ENROLL_AUDIT_FIELDS, UNLOCK_REFUSALS } from '../src/enroll-audit.ts';
 import { RecoveryAttemptLimiter } from '../src/recovery-limit.ts';
 import { KEY_WRAP_MAX_COSE_BYTES, TenantDirectory } from '../src/tenants.ts';
 import { enrollmentWraps, openSessionDek, parseRecoveryCode } from '../src/workspace-keys.ts';
 import {
   cborDecode, MAX_ASSERTION_AUTH_DATA_BYTES, MAX_ATTESTATION_BYTES, MAX_CLIENT_DATA_BYTES, MAX_COSE_KEY_BYTES, MAX_SIGNATURE_BYTES,
-  verifyAssertion, verifyRegistration, WEBAUTHN_CHALLENGE_TTL_MS, type Expected,
+  verifyAssertion, verifyRegistration, WEBAUTHN_CHALLENGE_TTL_MS, WEBAUTHN_REFUSALS, type Expected,
 } from '../src/webauthn.ts';
 import { safeMkdtemp } from './helpers/safe-tmp.ts';
 import { asLogin, asOwner, tenantTestDb } from './helpers/tenant-fixture.ts';
@@ -204,14 +204,20 @@ interface H {
   close: () => Promise<void>;
 }
 
-async function hosted(o: { mode: 'enroll' | 'on'; born: boolean }): Promise<H> {
+/** `hideRecovery`: the catalog view reports no recovery wrap (round 2 KTD6: a workspace without a recovery code; no
+ * current code path enrolls a passkey without one, so only this test view reaches that page). */
+async function hosted(o: { mode: 'enroll' | 'on'; born: boolean; hideRecovery?: boolean }): Promise<H> {
   const dir = new TenantDirectory({ connectAdmin: asLogin(db, 'zeusi_tenant_admin'), bornEncrypted: o.born });
   const root = safeMkdtemp(join(tmpdir(), 'zeusi-webauthn-'));
   const calls: Calls = { view: 0, wraps: 0, enroll: 0, counter: 0 };
   const audit: string[] = [];
   const clock = { t: Date.now() };
   const catalog: WrapCatalog = {
-    encryptionView: (t) => { calls.view++; return dir.encryptionView(t); },
+    encryptionView: async (t) => {
+      calls.view++;
+      const v = await dir.encryptionView(t);
+      return v && o.hideRecovery ? { ...v, recovery: 0 } : v;
+    },
     wrapsFor: (t, k) => { calls.wraps++; return dir.wrapsFor(t, k); },
     enroll: (t, r) => { calls.enroll++; return dir.enroll(t, r); },
     advanceSignCount: (t, c, f, n) => { calls.counter++; return dir.advanceSignCount(t, c, f, n); },
@@ -259,11 +265,11 @@ const hidden = (html: string, name: string, formId?: string) => new RegExp(`name
 let nextUser = 6000;
 interface Sign { body: string; cookie: string; txn: string; csrf: string; clientId: string; gh: string }
 
-async function signIn(h: H, gh: string): Promise<Sign> {
-  const r = await send(h.port, { method: 'POST', path: '/register', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ redirect_uris: [CLAUDE_CALLBACK], client_name: 'WA' }) });
+async function signIn(h: H, gh: string, redirect: string = CLAUDE_CALLBACK): Promise<Sign> {
+  const r = await send(h.port, { method: 'POST', path: '/register', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ redirect_uris: [redirect], client_name: 'WA' }) });
   const clientId = (JSON.parse(r.body) as { client_id: string }).client_id;
   const q = new URLSearchParams({
-    response_type: 'code', client_id: clientId, redirect_uri: CLAUDE_CALLBACK, code_challenge: pkceChallenge(VERIFIER),
+    response_type: 'code', client_id: clientId, redirect_uri: redirect, code_challenge: pkceChallenge(VERIFIER),
     code_challenge_method: 'S256', state: 'st', scope: 'zeusi.read offline_access', resource: RESOURCE,
   });
   const a = await send(h.port, { path: `/authorize?${q}`, headers: { 'fly-client-ip': '203.0.113.9' } });
@@ -386,6 +392,9 @@ test('e2e enroll: expired challenge, and a challenge is consumed by a FAILED att
     h.clock.t += WEBAUTHN_CHALLENGE_TTL_MS + 1000;
     const r = await post(h, s, enrollFields(new SoftAuthenticator(), s.body, ISSUER));
     assert.equal(r.status, 400, r.body);
+    // Round 2 KTD6: the page names the cause (mutant: the late check dropped from the words -> the generic line -> red).
+    assert.ok(r.body.includes(`${PASSKEY_LATE} Nothing was changed.`), 'the passkey step took too long');
+    assert.doesNotMatch(r.body, /did not complete/);
     assert.equal(await wrapRows(await tenantOf(h, s.gh)), 0);
     // consumed on failure
     const s2 = await signIn(h, `u${nextUser++}`);
@@ -437,6 +446,8 @@ test('e2e unlock negatives: each is refused (400, no code, no grant) with the CO
       assert.equal(r.status, 400, `${name}: ${r.status} ${r.body.slice(0, 200)}`);
       assert.equal(r.headers.location, undefined, `${name}: no code`);
       assert.match(r.body, /The passkey did not unlock this workspace\. Nothing was shared\./, name);
+      // Round 2 KTD6: the way in next time (mutant: no recovery hint -> red).
+      assert.ok(r.body.includes(RECOVERY_NEXT_TIME.trim()), `${name}: names the recovery code for the next sign-in`);
       assert.ok(Number(await storedCounter(x.tenant)) >= Number(before), `${name}: the counter never goes backwards`);
     }
     // replay of a verified assertion: same sign-in (consumed), then on a new sign-in (other challenge)
@@ -449,7 +460,11 @@ test('e2e unlock negatives: each is refused (400, no code, no grant) with the CO
     // expired challenge (mutant: no expiry check)
     const s3 = await signIn(h, x.gh);
     h.clock.t += WEBAUTHN_CHALLENGE_TTL_MS + 1000;
-    assert.equal((await post(h, s3, unlockFields(auth, s3.body, ISSUER))).status, 400, 'expired');
+    const late = await post(h, s3, unlockFields(auth, s3.body, ISSUER));
+    assert.equal(late.status, 400, 'expired');
+    // Round 2 KTD6: a passkey that works is not blamed (mutant: the late check dropped from the words -> red).
+    assert.ok(late.body.includes(`${PASSKEY_LATE} Nothing was shared.`), 'the passkey step took too long');
+    assert.doesNotMatch(late.body, /did not unlock|recovery code/);
     // a cloned authenticator: same key, an old counter, after the real one moved on (§6.1.1)
     const s4 = await signIn(h, x.gh);
     const stored = Number(await storedCounter(x.tenant));
@@ -459,6 +474,173 @@ test('e2e unlock negatives: each is refused (400, no code, no grant) with the CO
   } finally {
     await h.close();
   }
+});
+
+test('e2e unlock audit: a refused passkey unlock names the gate that refused it (one closed-set name per cause), names only', async () => {
+  // Production 2026-12-08: a posted assertion was refused twice and the audit line said nothing about why.
+  const h = await hosted({ mode: 'on', born: true });
+  try {
+    const auth = new SoftAuthenticator();
+    const x = await enrolledUser(h, auth);
+    const yAuth = new SoftAuthenticator();
+    const y = await enrolledUser(h, yAuth);
+    const other = new SoftAuthenticator();
+    // Every audit line of this test, kept across the h.audit resets so the line-shape check at the end covers the refused lines too.
+    const all: string[] = [];
+    const resetAudit = () => { all.push(...h.audit); h.audit.length = 0; };
+    type Case = [string, string, (s: Sign, ys: Sign) => Record<string, string>];
+    const cases: Case[] = [
+      ['wrong challenge', 'verify_challenge', (s) => unlockFields(auth, s.body, ISSUER, { get: { challenge: randomBytes(32).toString('base64url') } })],
+      ['wrong origin', 'verify_origin', (s) => unlockFields(auth, s.body, ISSUER, { get: { origin: 'https://evil.example' } })],
+      ['wrong rpIdHash', 'verify_rp_id', (s) => unlockFields(auth, s.body, ISSUER, { get: { rpId: 'evil.example' } })],
+      ['type webauthn.create', 'verify_type', (s) => unlockFields(auth, s.body, ISSUER, { get: { type: 'webauthn.create' } })],
+      ['bad signature', 'verify_signature', (s) => unlockFields(auth, s.body, ISSUER, { get: { corruptSig: true } })],
+      ['counter regression', 'verify_counter', (s) => unlockFields(auth, s.body, ISSUER, { get: { counter: 1 } })],
+      ['UP missing', 'verify_user_present', (s) => unlockFields(auth, s.body, ISSUER, { get: { flags: UV } })],
+      ['UV missing', 'verify_user_verified', (s) => unlockFields(auth, s.body, ISSUER, { get: { flags: UP } })],
+      ['garbage authenticatorData (fails at its rpIdHash)', 'verify_rp_id', (s) => unlockFields(auth, s.body, ISSUER, { get: { rawAuthData: Buffer.alloc(40, 0xa5) } })],
+      ['credential not registered', 'no_wrap', (s) => unlockFields(other, s.body, ISSUER, { prf: auth.prf(Buffer.from(keysOf(s.body).creds[0]!.salt, 'base64url')) })],
+      ['credential of another tenant', 'no_wrap', (s) => unlockFields(yAuth, s.body, ISSUER)],
+      ['a valid assertion with a wrong PRF output', 'unwrap', (s) => unlockFields(auth, s.body, ISSUER, { prf: randomBytes(32) })],
+      ['PRF posted without an assertion', 'fields_missing', (s) => ({ ...unlockFields(auth, s.body, ISSUER), acdj: '', ad: '', sig: '' })],
+      ['no PRF', 'fields_missing', (s) => ({ ...unlockFields(auth, s.body, ISSUER), prf: '' })],
+    ];
+    for (const [name, gate, build] of cases) {
+      const s = await signIn(h, x.gh);
+      const ys = await signIn(h, y.gh);
+      resetAudit();
+      const r = await post(h, s, build(s, ys));
+      assert.equal(r.status, 400, `${name}: ${r.status}`);
+      const lines = h.audit.map((l) => JSON.parse(l) as Record<string, unknown>);
+      assert.equal(lines.length, 1, `${name}: one audit line`);
+      const l = lines[0]!;
+      assert.deepEqual(Object.keys(l), [...ENROLL_AUDIT_FIELDS]);
+      assert.deepEqual([l.action, l.outcome, l.reason, l.attach, l.transport], ['unlock_passkey', 'failed', gate, null, null], name);
+      assert.ok((UNLOCK_REFUSALS as readonly string[]).includes(String(l.reason)), `${name}: the name is in the closed set`);
+    }
+    // the counter compare-and-swap that loses (a parallel sign-in moved the counter between the read and the write)
+    {
+      const s = await signIn(h, x.gh);
+      const real = h.dir.advanceSignCount.bind(h.dir);
+      h.dir.advanceSignCount = async () => false;
+      try {
+        resetAudit();
+        const r = await post(h, s, unlockFields(auth, s.body, ISSUER));
+        assert.equal(r.status, 400);
+        assert.deepEqual(h.audit.map((l) => (JSON.parse(l) as { reason: string }).reason), ['counter_cas']);
+      } finally {
+        h.dir.advanceSignCount = real;
+      }
+    }
+    // an expired challenge
+    {
+      const s = await signIn(h, x.gh);
+      h.clock.t += WEBAUTHN_CHALLENGE_TTL_MS + 1000;
+      resetAudit();
+      assert.equal((await post(h, s, unlockFields(auth, s.body, ISSUER))).status, 400);
+      assert.deepEqual(h.audit.map((l) => (JSON.parse(l) as { reason: string }).reason), ['late']);
+    }
+    // an approve with no passkey on a page that requires one
+    {
+      const s = await signIn(h, x.gh);
+      resetAudit();
+      assert.equal((await post(h, s, { enc: '' })).status, 400);
+      assert.deepEqual(h.audit.map((l) => (JSON.parse(l) as { reason: string }).reason), ['not_submitted']);
+    }
+    // a success carries no reason; no line, whatever its content, holds a value (id, key, challenge, signature, PRF)
+    {
+      const s = await signIn(h, x.gh);
+      resetAudit();
+      assert.equal((await post(h, s, unlockFields(auth, s.body, ISSUER))).status, 302);
+      const l = JSON.parse(h.audit[0]!) as Record<string, unknown>;
+      assert.deepEqual([l.outcome, l.reason], ['ok', null]);
+    }
+    all.push(...h.audit);
+    assert.ok(all.length >= 15, `every line, refused ones included: ${all.length}`);
+    assert.ok(all.some((l) => (JSON.parse(l) as { outcome: string }).outcome === 'failed'));
+    for (const line of all) assert.match(line, /^\{"ts":"[^"]+","request_id":(?:null|"[0-9a-f-]+"),"tenant_id":"zt_[a-z0-9]+","action":"[a-z_]+","outcome":"[a-z_]+","count":(?:null|\d+),"reason":(?:null|"[a-z_]+"),"attach":null,"transport":null\}$/);
+  } finally {
+    await h.close();
+  }
+});
+
+test('e2e unlock audit: a wrap without a stored WebAuthn key is named `legacy`', async () => {
+  const h = await hosted({ mode: 'enroll', born: false });
+  try {
+    const gh = `u${nextUser++}`;
+    await signIn(h, gh);
+    const tenant = await tenantOf(h, gh);
+    const auth = new SoftAuthenticator();
+    const salt = randomBytes(32);
+    const e = enrollmentWraps({ tenant, prfOutput: auth.prf(salt), credentialId: auth.credentialId, prfSalt: salt, newDek: () => Buffer.from(DEK) });
+    assert.equal(await h.dir.enroll(tenant, { passkey: e.passkey, recovery: e.recovery }), 'enrolled');
+    const s = await signIn(h, gh);
+    h.audit.length = 0;
+    assert.equal((await post(h, s, unlockFields(auth, s.body, ISSUER))).status, 400);
+    assert.deepEqual(h.audit.map((l) => (JSON.parse(l) as { reason: string }).reason), ['legacy']);
+  } finally {
+    await h.close();
+  }
+});
+
+test('loopback hint: a loopback redirect (127.0.0.1, localhost) says what to do when the browser cannot connect, on the unlock page and the recovery-code page; a web redirect shows none', async () => {
+  const h = await hosted({ mode: 'enroll', born: false });
+  try {
+    const hint = (html: string) => html.split(LOOPBACK_HINT.replace(/'/g, '&#39;')).length - 1 + html.split(LOOPBACK_HINT).length - 1;
+    // the wording chosen by the owner after review r1 of #87 (P2-1): say where to paste and where not to, and do not name a button of another app
+    assert.equal(LOOPBACK_HINT, "If your browser says it can't connect, copy the full address from the address bar and paste it only into the app that started this sign-in. Never paste it into a website or send it to anyone. Don't start the sign-in again.");
+    const auth = new SoftAuthenticator();
+    const gh = `u${nextUser++}`;
+    // enroll page + recovery-code page on a loopback redirect
+    const s = await signIn(h, gh, 'http://127.0.0.1:34567/callback');
+    assert.equal(hint(s.body), 1, 'the enroll page carries the hint once');
+    const e = await post(h, s, enrollFields(auth, s.body, ISSUER));
+    assert.equal(e.status, 200, e.body);
+    assert.equal(hint(e.body), 1, 'the recovery-code page carries it once');
+    assert.match(e.body, /id="zeusi-loopback-hint"/);
+    assert.deepEqual(overclaims(e.body), []);
+    const cont = await post(h, s, {}, hidden(e.body, 'txn'), hidden(e.body, 'csrf'));
+    assert.equal(cont.status, 302);
+    // unlock page, localhost too
+    for (const redirect of ['http://127.0.0.1:34568/callback', 'http://localhost:34569/callback']) {
+      const u = await signIn(h, gh, redirect);
+      assert.equal(keysOf(u.body).mode, 'unlock');
+      assert.equal(hint(u.body), 1, redirect);
+      assert.ok(u.body.includes('This sends access to a program on this computer'), 'the local-program warning stays');
+      assert.deepEqual(overclaims(u.body), []);
+    }
+    // a web redirect: no hint anywhere (its unlock page AND its recovery-code page)
+    const web = await signIn(h, gh);
+    assert.equal(hint(web.body), 0, 'mutant: the hint on every page -> red');
+    const webGh = `u${nextUser++}`;
+    const w1 = await signIn(h, webGh);
+    assert.equal(hint(w1.body), 0, 'web-redirect enroll page: no hint');
+    const we = await post(h, w1, enrollFields(new SoftAuthenticator(), w1.body, ISSUER));
+    assert.equal(we.status, 200, we.body);
+    assert.match(we.body, /id="zeusi-recovery-code"/, 'the web-redirect recovery-code page');
+    assert.equal(hint(we.body), 0, 'web-redirect recovery-code page: no hint (mutant: loopback forced on the recovery page -> red)');
+    // the vscode.dev / insiders.vscode.dev handoff is local but not loopback: the local warning, no hint
+    for (const redirect of ['https://vscode.dev/redirect', 'https://insiders.vscode.dev/redirect']) {
+      const v = await signIn(h, webGh, redirect);
+      assert.ok(v.body.includes('This sign-in is handed to an app on this computer'), `${redirect}: the handoff warning`);
+      assert.equal(hint(v.body), 0, `${redirect}: not loopback, no hint (mutant: loopback computed like local -> red)`);
+    }
+    assert.equal(hint(e.body.replace(/<p class="note" id="zeusi-loopback-hint">[^<]*<\/p>/, '')), 0);
+  } finally {
+    await h.close();
+  }
+});
+
+test('verifyAssertion exposes its refusal reason, and every reason is in the closed set the audit names', () => {
+  const a = new SoftAuthenticator();
+  const key = reg(a);
+  assert.ok(key.ok);
+  if (!key.ok) return;
+  const bad = asrt(a, key.value.publicKey, 0, { corruptSig: true });
+  assert.deepEqual([bad.ok, reason(bad)], [false, 'signature']);
+  assert.ok(UNLOCK_REFUSALS.includes('verify_signature'));
+  for (const r of WEBAUTHN_REFUSALS) assert.ok((UNLOCK_REFUSALS as readonly string[]).includes(`verify_${r}`), r);
+  assert.equal(new Set(UNLOCK_REFUSALS).size, UNLOCK_REFUSALS.length, 'no duplicate name');
 });
 
 test('e2e unlock: a passkey wrap without a stored WebAuthn key (enrolled before verification, KTD6) is refused with a neutral re-enroll line; no silent bypass', async () => {
@@ -475,11 +657,32 @@ test('e2e unlock: a passkey wrap without a stored WebAuthn key (enrolled before 
     const s = await signIn(h, gh);
     const r = await post(h, s, unlockFields(auth, s.body, ISSUER));
     assert.equal(r.status, 400, 'mutant: a wrap without a key skips verification -> 302');
-    assert.match(r.body, /has to be set up again/);
-    assert.match(r.body, /recovery code/);
+    // Round 2 KTD6: nothing in the product can set the passkey up again, so the page does not ask for it; it names the
+    // recovery code (mutant: the old "has to be set up again" line, or the "did not unlock" line -> red).
+    assert.ok(r.body.includes(passkeyUnlockRefusal({ late: false, legacy: true, recovery: true })));
+    assert.doesNotMatch(r.body, /set up again|did not unlock/);
     assert.deepEqual(overclaims(r.body), []);
     assert.equal(await h.dir.advanceSignCount(tenant, auth.credentialId, 0, 1), false, 'a legacy row has no counter to advance');
   } finally {
+    await h.close();
+  }
+});
+
+test('e2e unlock (round 2 KTD6): where the workspace has no recovery code, a refused passkey unlock names none', async () => {
+  const h = await hosted({ mode: 'enroll', born: false });
+  const bare = await hosted({ mode: 'enroll', born: false, hideRecovery: true });
+  try {
+    const auth = new SoftAuthenticator();
+    const x = await enrolledUser(h, auth);
+    const s = await signIn(bare, x.gh);
+    assert.equal(keysOf(s.body).mode, 'unlock');
+    assert.doesNotMatch(s.body, /id="zeusi-recover"/, 'no recovery-code form on this page');
+    const r = await post(bare, s, unlockFields(auth, s.body, ISSUER, { get: { corruptSig: true } }));
+    assert.equal(r.status, 400);
+    assert.ok(r.body.includes(passkeyUnlockRefusal({ late: false, legacy: false, recovery: false })));
+    assert.doesNotMatch(r.body, /recovery code/, 'mutant: the handler passes recovery: true -> red');
+  } finally {
+    await bare.close();
     await h.close();
   }
 });
@@ -607,6 +810,67 @@ test('webauthn: the challenges are 32 random bytes, single-use per sign-in, and 
       }
     }
     assert.equal(createHash('sha256').update(RP).digest().length, 32);
+  } finally {
+    await h.close();
+  }
+});
+
+// ===================================================== D. KTD7, unlock side (a keyless grant on a sealed workspace)
+
+test('KTD7 unlock: a workspace read on the sealed route offers no approve without unlocking, the server refuses it, and an unlock puts the key on the grant', async () => {
+  // Production 2026-11-30: a passkey-less approve on the unlock page of a born-encrypted workspace issued a grant
+  // with no session wraps; every read then answered WORKSPACE_READ_LOCKED ("Sign in to Zeusi again").
+  const h = await hosted({ mode: 'on', born: true });
+  try {
+    const auth = new SoftAuthenticator();
+    const { gh, tenant } = await enrolledUser(h, auth);
+    assert.equal(await encState(tenant), 'on');
+    const s = await signIn(h, gh);
+    const k = keysOf(s.body);
+    assert.equal(k.mode, 'unlock');
+    assert.equal(k.required, true, 'mutant: unlock required never set -> red');
+    // The page's HTML, not the script: the script also holds the failure-message sentence for a page where unlocking is
+    // not required, never shown on this page (test/unlock-report.test.ts "script (unlock): required vs not required ...").
+    assert.doesNotMatch(s.body.replace(/<script>[\s\S]*<\/script>/, ''), /without unlocking/, 'no visible approve without unlocking');
+    assert.match(s.body, /<button type="submit" name="decision" value="approve" id="zeusi-approve" hidden>/);
+    assert.match(s.body, /Passkey \(needed\)/);
+    assert.match(s.body, /id="zeusi-recover"/, 'the recovery code stays offered');
+    assert.deepEqual(overclaims(s.body), []);
+    // the server refuses enc='' + approve: no code (mutant: the refusal deleted -> 302 with a keyless code)
+    const r = await post(h, s, { enc: '' });
+    assert.equal(r.status, 400, r.body);
+    assert.equal(r.headers.location, undefined);
+    assert.match(r.body, /unlocked with your passkey or recovery code/);
+    // Round 2 KTD6: the way on is said once, by the error page (mutant: the message's own "Start the sign-in again" back -> red).
+    assert.equal(r.body.match(/start (?:the sign-in )?again/gi)?.length, 1);
+    assert.deepEqual(overclaims(r.body), []);
+    // unlock: the code carries the key, and the grant's session wraps open the workspace key
+    const s2 = await signIn(h, gh);
+    const u = await post(h, s2, unlockFields(auth, s2.body, ISSUER));
+    assert.equal(u.status, 302, u.body);
+    const code = new URL(String(u.headers.location)).searchParams.get('code')!;
+    const t = await send(h.port, { method: 'POST', path: '/token', headers: FORM, body: new URLSearchParams({ grant_type: 'authorization_code', code, redirect_uri: CLAUDE_CALLBACK, client_id: s2.clientId, code_verifier: VERIFIER, resource: RESOURCE }).toString() });
+    assert.equal(t.status, 200, t.body);
+    assert.deepEqual(openSessionDek(h.store, (JSON.parse(t.body) as { access_token: string }).access_token)!.dek, DEK);
+  } finally {
+    await h.close();
+  }
+});
+
+test('KTD7 unlock scope: required exactly when reads are not plain (one rule with readRouteFor); a plain enrolled workspace keeps approve without unlocking', async () => {
+  for (const st of ['off', 'enrolled']) assert.equal(unlockRequired(st), false, st);
+  for (const st of ['encrypting', 'verified', 'on', 'decrypting', 'decrypted', 'unknown-state']) assert.equal(unlockRequired(st), true, st);
+  const h = await hosted({ mode: 'enroll', born: false });
+  try {
+    const { gh, tenant } = await enrolledUser(h, new SoftAuthenticator());
+    assert.equal(await encState(tenant), 'enrolled');
+    const s = await signIn(h, gh);
+    assert.equal(keysOf(s.body).mode, 'unlock');
+    assert.equal(keysOf(s.body).required, false);
+    assert.match(s.body, /Approve without unlocking/);
+    const r = await post(h, s, { enc: '' });
+    assert.equal(r.status, 302, 'a plain workspace: approve without unlocking still issues a code');
+    assert.ok(new URL(String(r.headers.location)).searchParams.get('code'));
   } finally {
     await h.close();
   }

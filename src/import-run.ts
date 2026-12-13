@@ -2,12 +2,17 @@
 // KTD10-KTD15; PR2 amendments P1-P4).
 //
 //   inputs -> adapters (src/importers/onboard.ts) -> private staging dir, HQ layout
-//          -> runExportFilter (src/hq-export.ts, UNCHANGED: Plankiva excluded entirely,
+//          -> runExportFilter (src/hq-export.ts, UNCHANGED: Plankiva/Plaankiva excluded entirely,
 //             requests/, credential and 2FA scrub, output gate) -> private filtered dir
 //          -> importVault with IMPORT_PROFILE (path gate, content gate incl. the soft IBAN /
 //             account-number rules, the zeusi_90_wall trigger, quarantine by uri + hash only)
 //          -> structured entries (src/importers/structured.ts) of ADMITTED markdown / decision-log
 //             notes only -> zeusi.decisions / zeusi.facts (rule, state)
+//
+// keepPaths (the hosted workspace upload only; docs/plans/2026-12-01-bulk-import-preview.md KTD4): the
+// adapters and the export filter run on the flat staging layout exactly as above; then each kept filtered
+// note moves to tree/<project>/<its relative path>, and the dry and real importer passes read tree/ with
+// IMPORT_TREE_PROFILE (nested paths; every other gate unchanged). The note is stored at import:<project>/<path>.
 //
 // prepareImport() runs everything up to the preview OFFLINE: no database connection, the seed wall,
 // zero writes. The preview is always produced (and printed by the CLI) before any write.
@@ -18,22 +23,23 @@
 // Counts only leave this module: never an input path, a title or text.
 
 import { createHash } from 'node:crypto';
-import { lstatSync, mkdirSync, readdirSync, readFileSync, rmSync } from 'node:fs';
+import { existsSync, lstatSync, mkdirSync, readdirSync, readFileSync, renameSync, rmSync } from 'node:fs';
 import { homedir } from 'node:os';
-import { join } from 'node:path';
+import { dirname, join, relative, sep } from 'node:path';
 import type { Db } from './db.ts';
 import { defaultHost, openRun, closeRun } from './facts.ts';
+import { freshString } from './fresh-string.ts';
 import { runExportFilter, type ExportCounts } from './hq-export.ts';
 import type { VaultCounts } from './ingest-run.ts';
 import {
-  createStager, ImportInputError, IMPORT_CAPS, runAdapter, type ImportInput, type InputCounts, type StagedNote,
+  createStager, ImportInputError, IMPORT_CAPS, runAdapter, type ImportInput, type InputCounts, type StagedNote, type StagedOrigin,
 } from './importers/onboard.ts';
 import {
   emptyParseCounts, emptyWriteCounts, parseStructuredBody, recordRow, recordSha256, recordUri, writeStructured,
   type KeptAsNoteReason, type StructuredParseCounts, type StructuredRecord, type StructuredWriteCounts,
 } from './importers/structured.ts';
 import { IMPORT_PROFILE, importVault, splitNote } from './importers/vault.ts';
-import type { ImportProfile } from './importers/profile.ts';
+import { IMPORT_TREE_PROFILE, importTreeFormatProblem, type ImportProfile } from './importers/profile.ts';
 import { gatedRunDir, isRunName, runDirGate } from './run-dir.ts';
 import type { SourcesConfig } from './sources.ts';
 import { compileWall, loadWall, seedWall } from './wall.ts';
@@ -43,7 +49,7 @@ export const IMPORT_SCOPES = ['work', 'product', 'client'] as const;
 export type ImportScope = (typeof IMPORT_SCOPES)[number];
 
 /** KTD12: the project folder of a scope (fixed map; hqScopeProblem keeps client in its own scope). */
-export const SCOPE_PROJECT: Readonly<Record<ImportScope, string>> = { work: 'team', product: 'northbank', client: 'clientco' };
+export const SCOPE_PROJECT: Readonly<Record<ImportScope, string>> = { work: 'work', product: 'northbank', client: 'client' };
 
 /** source_uri prefix of every imported note and structured row. */
 export const IMPORT_URI_PREFIX = 'import:';
@@ -84,6 +90,11 @@ export interface ImportPreview {
   /** duplicate_in_run: the same record (uri + sha) reached through two inputs / notes; counted once. */
   structured: StructuredParseCounts & {
     would_quarantine: number; handles_named: number; duplicate_in_run: number;
+    /**
+     * Review r2 P1 of #69: every record the headed entries of the admitted notes parse into (in-run duplicates and
+     * pre-quarantined ones included): the structured work of the run (StructuredPreview.records).
+     */
+    records: number;
     /** Headed entries that stay notes, by the first rule they broke (src/importers/structured.ts KEPT_AS_NOTE_REASONS). */
     kept_as_note: Partial<Record<KeptAsNoteReason, number>>;
   };
@@ -105,12 +116,26 @@ export interface PreparedImport {
   readonly admitted: readonly string[];
   /**
    * Structured records the run would write, per `who` handle (after the wall pre-check and in-run
-   * dedupe). In memory only: the hosted workspace preview checks them against its people
-   * (src/workspace-write.ts) to say in advance which entries would stay notes.
+   * dedupe). In memory only, and only inside the call that prepared the run: the hosted documents preview
+   * checks them against its people (src/workspace-write.ts) to say in advance which entries would stay
+   * notes. A run kept between calls drops this map (keptImport; review r2 P1 of #69).
    */
   readonly handles: ReadonlyMap<string, number>;
+  /**
+   * `tree` when the run kept each note's relative path (PrepareOptions.keepPaths): filteredDir is the
+   * tree/ dir and staged / admitted rels are `<project>/<path>`. Absent or `flat`: the HQ layout.
+   */
+  readonly layout?: 'flat' | 'tree';
   cleanup(): void;
 }
+
+/**
+ * Review r2 P1 of #69: what a run kept between calls (src/workspace-write.ts KeptRun) holds of its PreparedImport:
+ * everything but the per-handle map, which grows with the text, not with the notes. Its count stays in
+ * preview.structured.handles_named; executeImport needs neither.
+ */
+export type KeptImport = Omit<PreparedImport, 'handles'>;
+export const keptImport = ({ handles: _handles, ...kept }: PreparedImport): KeptImport => kept;
 
 export interface ImportRealResult {
   status: 'ok' | 'ok_partial' | 'failed' | 'locked';
@@ -136,9 +161,18 @@ export interface PrepareOptions {
   /**
    * Carry a strictly valid `standing_locks:` of a markdown note (src/importers/onboard.ts
    * carriedStandingLocks). Only the hosted personal-workspace import sets it; the CLI import into
-   * the work tenant never does, so no import can make a work-tenant standing rule.
+   * Sovra never does, so no import can make a Sovra standing rule.
    */
   standingLocks?: boolean;
+  /**
+   * Keep each markdown note's relative path (src/importers/onboard.ts AdapterOptions.keepPaths) and lay the
+   * filtered notes out as tree/<project>/<path> (PreparedImport.layout `tree`). Markdown inputs only (a staged
+   * note without a path refuses the run). Only the hosted workspace upload sets it
+   * (docs/plans/2026-12-01-bulk-import-preview.md KTD4).
+   */
+  keepPaths?: boolean;
+  /** Honor a markdown note's frontmatter kind when it is an HQ kind (AdapterOptions.honorFrontmatterKind). */
+  honorFrontmatterKind?: boolean;
   /** TEST seam: replaces `git log` (the real runner is the hardened execFile in onboard.ts). */
   git?: (repo: string) => Promise<string>;
   /** TEST seam: replaces the remote-url read (`git config --get-regexp`). */
@@ -150,6 +184,8 @@ export interface PrepareOptions {
 /** The sub-dirs of a run's work dir; the path gates check them (export filter, dry importer). */
 export const STAGING_DIR = 'staging';
 export const FILTERED_DIR = 'filtered';
+/** keepPaths: the filtered notes laid out by their relative path (tree/<project>/<path>). */
+export const TREE_DIR = 'tree';
 
 export function assertScope(scope: unknown): ImportScope {
   if (typeof scope !== 'string' || !(IMPORT_SCOPES as readonly string[]).includes(scope)) {
@@ -165,15 +201,15 @@ function emptyTargets(): TargetCounts {
 /**
  * A private 0700 dir directly under `root` (created 0700 if missing; never through a symlink) whose random name
  * passes the gates this run applies under it (src/run-dir.ts): the export filter's on staging/ and filtered/ and
- * the dry importer's on filtered/, all with the seed wall.
+ * the dry importer's on filtered/ (keepPaths: on tree/), all with the seed wall.
  */
-function privateWorkDir(root: string, home: string, name?: () => string): string {
+function privateWorkDir(root: string, home: string, name?: () => string, keepPaths = false): string {
   mkdirSync(root, { recursive: true, mode: 0o700 });
   const st = lstatSync(root);
   if (st.isSymbolicLink() || !st.isDirectory()) throw new ImportInputError('import: the work dir parent is not a real directory');
   if (typeof process.getuid === 'function' && st.uid !== process.getuid()) throw new ImportInputError('import: the work dir parent is not owned by this user');
   sweepStaleRuns(root);
-  return gatedRunDir(root, 'run-', runDirGate([seedWall()], home, [STAGING_DIR, FILTERED_DIR]), name);
+  return gatedRunDir(root, 'run-', runDirGate([seedWall()], home, [STAGING_DIR, FILTERED_DIR, ...(keepPaths ? [TREE_DIR] : [])]), name);
 }
 
 /** A run dir older than this is from an interrupted run (Ctrl-C, kill): removed at the next start. */
@@ -205,14 +241,18 @@ const lockItems = (fm: Record<string, unknown> | null | undefined): number => {
   return items.filter((x) => typeof x === 'string' && x.trim() !== '').length;
 };
 
-/** Structured records of one filtered note (markdown / decision-log origins only). */
-function recordsOf(filteredDir: string, rel: string): {
+/** Structured records of one filtered note's text (markdown / decision-log origins only). */
+function recordsOfText(text: string): {
   records: StructuredRecord[]; counts: StructuredParseCounts; keptAsNote: Partial<Record<KeptAsNoteReason, number>>; locks: number;
 } {
-  const text = readFileSync(join(filteredDir, rel), 'utf8');
   const { fm, body } = splitNote(text);
   const { records, counts, keptAsNote } = parseStructuredBody(body);
   return { records, counts, keptAsNote, locks: lockItems(fm) };
+}
+
+/** Structured records of one filtered note on disk. */
+function recordsOf(filteredDir: string, rel: string): ReturnType<typeof recordsOfText> {
+  return recordsOfText(readFileSync(join(filteredDir, rel), 'utf8'));
 }
 
 function addParse(a: StructuredParseCounts, b: StructuredParseCounts): void {
@@ -230,11 +270,101 @@ function countRecord(t: TargetCounts, r: StructuredRecord): void {
   else t.focus++;
 }
 
-function inMemoryConfig(root: string, scope: ImportScope, project: string): SourcesConfig {
+function inMemoryConfig(root: string, scope: ImportScope, project: string, layout: 'flat' | 'tree' = 'flat'): SourcesConfig {
   return {
-    sources: [{ name: 'onboard-import', kind: 'manual', scope, root, include: [`${project}/*.md`], exclude: [], project }],
+    sources: [{ name: 'onboard-import', kind: 'manual', scope, root, include: [layout === 'tree' ? `${project}/**/*.md` : `${project}/*.md`], exclude: [], project }],
     github: { org: '', repos: [], northbankRepos: [] },
   };
+}
+
+/**
+ * What the structured entries of a set of ADMITTED notes would write (one owner of this count: the dry run
+ * of prepareImport and the hosted upload preview over several sealed parts, src/workspace-write.ts): lock
+ * items, parse counts, the reasons headed entries stay notes, records after the seed-wall pre-check and the
+ * in-run dedupe (the same record through two notes counts once), and the records per `who` handle.
+ */
+export interface StructuredPreview {
+  note_locks: number;
+  rules: number;
+  focus: number;
+  decisions: number;
+  decisions_by_kind: Record<string, number>;
+  parse: StructuredParseCounts;
+  kept_as_note: Partial<Record<KeptAsNoteReason, number>>;
+  would_quarantine: number;
+  duplicate_in_run: number;
+  /** Review r2 P1 of #69: every record seen (duplicate_in_run + would_quarantine + rules + focus + decisions). */
+  records: number;
+  handles: Map<string, number>;
+}
+
+export function structuredPreview(notes: Iterable<{ origin: StagedOrigin; text: string }>, project: string, scope: ImportScope): StructuredPreview {
+  const t = emptyTargets();
+  const out: StructuredPreview = {
+    note_locks: 0, rules: 0, focus: 0, decisions: 0, decisions_by_kind: t.decisions_by_kind, parse: emptyParseCounts(), kept_as_note: {},
+    would_quarantine: 0, duplicate_in_run: 0, records: 0, handles: new Map(),
+  };
+  const wall = seedWall();
+  const seen = new Set<string>();
+  for (const n of notes) {
+    const x = recordsOfText(n.text);
+    out.note_locks += x.locks;
+    if (!STRUCTURED_ORIGINS.has(n.origin)) continue;
+    addParse(out.parse, x.counts);
+    for (const [k, v] of Object.entries(x.keptAsNote) as Array<[KeptAsNoteReason, number]>) out.kept_as_note[k] = (out.kept_as_note[k] ?? 0) + v;
+    out.records += x.records.length;
+    for (const rec of x.records) {
+      const uri = recordUri(IMPORT_URI_PREFIX, project, rec);
+      const sha = recordSha256(rec);
+      if (seen.has(`${uri} ${sha}`)) {
+        out.duplicate_in_run++;
+        continue;
+      }
+      seen.add(`${uri} ${sha}`);
+      const v = wall.check(rec.type === 'decision' ? 'decisions' : 'facts', recordRow(rec, uri, scope, 'manual', sha));
+      if (v.blocked) {
+        out.would_quarantine++;
+        continue;
+      }
+      // Review r3 P1 of #69: the handle is cut out of the note's text (a V8 slice that keeps the whole text alive), and the
+      // map outlives the note (the hosted previews hold it across their people query): a new handle is kept as a fresh copy.
+      // Measured: Node 26 drops the slice of a Map key by itself, Node 22 does not (4.2 MiB for 20 notes x 200 KB).
+      const n = out.handles.get(rec.who);
+      out.handles.set(n === undefined ? freshString(rec.who) : rec.who, (n ?? 0) + 1);
+      countRecord(t, rec);
+    }
+  }
+  out.rules = t.rules;
+  out.focus = t.focus;
+  out.decisions = t.decisions;
+  return out;
+}
+
+/**
+ * keepPaths: move each kept filtered note to tree/<project>/<path> (0700 dirs, never over an existing entry)
+ * and remove the flat filtered/ dir. Returns the staged notes with their tree rels (a note the filter
+ * dropped keeps its tree rel too: it has no file, exactly as in the flat layout).
+ */
+function layOutTree(workDir: string, filteredDir: string, staged: readonly StagedNote[], project: string): { treeDir: string; staged: StagedNote[] } {
+  const treeDir = join(workDir, TREE_DIR);
+  mkdirSync(treeDir, { mode: 0o700 });
+  const out: StagedNote[] = [];
+  for (const s of staged) {
+    if (s.path === undefined) throw new ImportInputError('import: internal path layout error');
+    const rel = `${project}/${s.path}`;
+    const target = join(treeDir, ...rel.split('/'));
+    // A path that normalizes to anything but itself (`..`, `.`, an empty segment) is never laid out.
+    if (relative(treeDir, target).split(sep).join('/') !== rel) throw new ImportInputError('import: a note path is not a plain relative path');
+    const flat = join(filteredDir, s.rel);
+    if (existsSync(flat)) {
+      mkdirSync(dirname(target), { recursive: true, mode: 0o700 });
+      if (lstatSync(target, { throwIfNoEntry: false }) !== undefined) throw new ImportInputError('import: two notes have the same path');
+      renameSync(flat, target);
+    }
+    out.push({ rel, origin: s.origin, path: s.path });
+  }
+  rmSync(filteredDir, { recursive: true, force: true });
+  return { treeDir, staged: out };
 }
 
 /**
@@ -247,14 +377,17 @@ export async function prepareImport(o: PrepareOptions): Promise<PreparedImport> 
   if (o.inputs.length > IMPORT_CAPS.inputs) throw new ImportInputError(`import: at most ${IMPORT_CAPS.inputs} inputs per run`);
   const home = o.home ?? homedir();
   const project = SCOPE_PROJECT[scope];
-  const workDir = privateWorkDir(o.workRoot ?? join(home, '.zeusi', 'onboard'), home, o.runName);
+  const keepPaths = o.keepPaths === true;
+  const workDir = privateWorkDir(o.workRoot ?? join(home, '.zeusi', 'onboard'), home, o.runName, keepPaths);
   const cleanup = () => rmSync(workDir, { recursive: true, force: true });
   try {
     const stagingDir = join(workDir, STAGING_DIR);
-    const filteredDir = join(workDir, FILTERED_DIR);
+    let filteredDir = join(workDir, FILTERED_DIR);
     const st = createStager(stagingDir, project, o.stagedNotes);
     const inputs: InputCounts[] = [];
-    for (const input of o.inputs) inputs.push(await runAdapter(input, st, workDir, o.git, scope, o.gitRemotes, { standingLocks: o.standingLocks === true }));
+    for (const input of o.inputs) inputs.push(await runAdapter(input, st, workDir, o.git, scope, o.gitRemotes, {
+      standingLocks: o.standingLocks === true, keepPaths, honorFrontmatterKind: o.honorFrontmatterKind === true,
+    }));
 
     const f = runExportFilter({ inDir: stagingDir, outDir: filteredDir, projects: [project] });
     // M2: the raw (unfiltered) staging copies are not needed after the filter: removed at once,
@@ -269,17 +402,21 @@ export async function prepareImport(o: PrepareOptions): Promise<PreparedImport> 
       },
       importer: { would_insert: 0, quarantined: 0, path_gated: 0, errors: 0, by_rule: {} },
       targets: emptyTargets(),
-      structured: { ...emptyParseCounts(), would_quarantine: 0, handles_named: 0, duplicate_in_run: 0, kept_as_note: {} },
+      structured: { ...emptyParseCounts(), would_quarantine: 0, handles_named: 0, duplicate_in_run: 0, records: 0, kept_as_note: {} },
     };
     if (f.status !== 'ok') {
       preview.error = f.error ?? 'export filter refused the run';
-      return { preview, workDir, filteredDir, staged: st.notes, admitted: [], handles: new Map(), cleanup };
+      return { preview, workDir, filteredDir, staged: st.notes, admitted: [], handles: new Map(), layout: 'flat', cleanup };
     }
+    // keepPaths: the filtered notes move to tree/<project>/<path>; every rel from here on is a tree rel.
+    let staged: readonly StagedNote[] = st.notes;
+    if (keepPaths) ({ treeDir: filteredDir, staged } = layOutTree(workDir, filteredDir, st.notes, project));
+    const layout = keepPaths ? 'tree' as const : 'flat' as const;
 
     // Dry importer pass (seed wall, no database): exactly what a real run would admit.
     const admitted = new Map<string, number>();
     const r = await importVault({
-      config: inMemoryConfig(filteredDir, scope, project), mode: 'full', dryRun: true, profile: IMPORT_PROFILE, home, logPaths: false,
+      config: inMemoryConfig(filteredDir, scope, project, layout), mode: 'full', dryRun: true, profile: keepPaths ? IMPORT_TREE_PROFILE : IMPORT_PROFILE, home, logPaths: false,
       dryRunObserve: (ob) => { if (ob.outcome === 'admitted') admitted.set(ob.rel, ob.chunks.length); },
     });
     preview.importer = {
@@ -289,37 +426,16 @@ export async function prepareImport(o: PrepareOptions): Promise<PreparedImport> 
     preview.targets.notes = r.counts.inserted;
     preview.targets.chunks = r.counts.chunks_written;
 
-    const wall = seedWall();
-    const handles = new Map<string, number>();
-    const seen = new Set<string>();
-    for (const s of st.notes) {
-      if (!admitted.has(s.rel)) continue;
-      const x = recordsOf(filteredDir, s.rel);
-      preview.targets.note_locks += x.locks;
-      if (!STRUCTURED_ORIGINS.has(s.origin)) continue;
-      addParse(preview.structured, x.counts);
-      for (const [k, n] of Object.entries(x.keptAsNote) as Array<[KeptAsNoteReason, number]>) {
-        preview.structured.kept_as_note[k] = (preview.structured.kept_as_note[k] ?? 0) + n;
-      }
-      for (const rec of x.records) {
-        const uri = recordUri(IMPORT_URI_PREFIX, project, rec);
-        const sha = recordSha256(rec);
-        if (seen.has(`${uri} ${sha}`)) {
-          preview.structured.duplicate_in_run++;
-          continue;
-        }
-        seen.add(`${uri} ${sha}`);
-        const v = wall.check(rec.type === 'decision' ? 'decisions' : 'facts', recordRow(rec, uri, scope, 'manual', sha));
-        if (v.blocked) {
-          preview.structured.would_quarantine++;
-          continue;
-        }
-        handles.set(rec.who, (handles.get(rec.who) ?? 0) + 1);
-        countRecord(preview.targets, rec);
-      }
-    }
-    preview.structured.handles_named = handles.size;
-    return { preview, workDir, filteredDir, staged: st.notes, admitted: st.notes.map((x) => x.rel).filter((rel) => admitted.has(rel)), handles, cleanup };
+    const fd = filteredDir;
+    const sp = structuredPreview((function* () {
+      for (const s of staged) if (admitted.has(s.rel)) yield { origin: s.origin, text: readFileSync(join(fd, s.rel), 'utf8') };
+    })(), project, scope);
+    Object.assign(preview.targets, { note_locks: sp.note_locks, rules: sp.rules, focus: sp.focus, decisions: sp.decisions, decisions_by_kind: sp.decisions_by_kind });
+    addParse(preview.structured, sp.parse);
+    Object.assign(preview.structured, {
+      kept_as_note: sp.kept_as_note, would_quarantine: sp.would_quarantine, duplicate_in_run: sp.duplicate_in_run, handles_named: sp.handles.size, records: sp.records,
+    });
+    return { preview, workDir, filteredDir, staged, admitted: staged.map((x) => x.rel).filter((rel) => admitted.has(rel)), handles: sp.handles, layout, cleanup };
   } catch (e) {
     cleanup();
     throw e;
@@ -349,7 +465,7 @@ export interface ExecuteOptions {
  * zeusi_ingest connection with assertIngestReady). importVault holds the importer's advisory lock
  * and writes one ingest_runs row; structured rows get their own ingest_runs row.
  */
-export async function executeImport(p: PreparedImport, db: Db, o: ExecuteOptions = {}): Promise<ImportRealResult> {
+export async function executeImport(p: KeptImport, db: Db, o: ExecuteOptions = {}): Promise<ImportRealResult> {
   const { scope, project } = p.preview;
   const targets = emptyTargets();
   const structured = emptyWriteCounts();
@@ -357,8 +473,12 @@ export async function executeImport(p: PreparedImport, db: Db, o: ExecuteOptions
     return { status: 'failed', runId: null, structuredRunId: null, notes: { inserted: 0, updated: 0, skipped: 0, quarantined: 0, errors: 0, chunks_written: 0, backstop: 0 }, targets, structured, error: p.preview.error ?? 'export filter refused' };
   }
   const route = o.route ?? PLAIN_ROUTE;
+  // A tree run (keepPaths) is read with the tree layout check; the caller's profile keeps its importer name.
+  const layout = p.layout ?? 'flat';
+  const base = o.profile ?? IMPORT_PROFILE;
+  const profile: ImportProfile = layout === 'tree' ? { ...base, formatProblem: importTreeFormatProblem } : base;
   const r = await importVault({
-    db, config: inMemoryConfig(p.filteredDir, scope, project), mode: 'full', profile: o.profile ?? IMPORT_PROFILE, home: o.home ?? homedir(),
+    db, config: inMemoryConfig(p.filteredDir, scope, project, layout), mode: 'full', profile, home: o.home ?? homedir(),
     host: o.host ?? defaultHost(), logPaths: false, ...(route.kind === 'sealed' ? { route } : {}),
   });
   const notes = {

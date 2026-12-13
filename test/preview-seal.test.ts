@@ -6,7 +6,7 @@ import assert from 'node:assert/strict';
 import { mkdirSync, readdirSync, readFileSync, renameSync, statSync, writeFileSync, existsSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join, relative } from 'node:path';
-import { destroySealed, readSealed, SEALED_DIR, SealError, sealRun, unsealRun } from '../src/preview-seal.ts';
+import { destroySealed, readSealed, relocateSealed, SEALED_DIR, SealError, sealRun, unsealInto, unsealRun } from '../src/preview-seal.ts';
 import { safeMkdtemp } from './helpers/safe-tmp.ts';
 
 const CANARY = 'kestrelpreviewcanary7731';
@@ -27,9 +27,9 @@ function allFiles(dir: string): string[] {
 function makeRun(): { root: string; run: string } {
   const root = safeMkdtemp(join(tmpdir(), 'zeusi-seal-'));
   const run = join(root, 'run-abc');
-  mkdirSync(join(run, 'filtered', 'team'), { recursive: true, mode: 0o700 });
-  writeFileSync(join(run, 'filtered', 'team', `2026-11-18-memory-${CANARY}.md`), `---\ntitle: "${CANARY} title"\n---\n${CANARY} body\n`, { mode: 0o600 });
-  writeFileSync(join(run, 'filtered', 'team', '2026-11-18-memory-two.md'), 'second note\n', { mode: 0o600 });
+  mkdirSync(join(run, 'filtered', 'work'), { recursive: true, mode: 0o700 });
+  writeFileSync(join(run, 'filtered', 'work', `2026-11-18-memory-${CANARY}.md`), `---\ntitle: "${CANARY} title"\n---\n${CANARY} body\n`, { mode: 0o600 });
+  writeFileSync(join(run, 'filtered', 'work', '2026-11-18-memory-two.md'), 'second note\n', { mode: 0o600 });
   return { root, run };
 }
 
@@ -58,16 +58,16 @@ test('readSealed opens a file in memory; unsealRun restores the exact layout in 
   const { root, run } = makeRun();
   const s = sealRun(run);
   try {
-    const rel = `filtered/team/2026-11-18-memory-${CANARY}.md`;
+    const rel = `filtered/work/2026-11-18-memory-${CANARY}.md`;
     assert.equal(readSealed(s, rel)!.toString('utf8'), `---\ntitle: "${CANARY} title"\n---\n${CANARY} body\n`);
-    assert.equal(readSealed(s, 'filtered/team/missing.md'), null);
+    assert.equal(readSealed(s, 'filtered/work/missing.md'), null);
     const parent = join(root, 'runs');
     mkdirSync(parent, { mode: 0o700 });
     const o = unsealRun(s, parent, () => true);
     assert.match(relative(parent, o.workDir), /^run-/);
     assert.equal(statSync(o.workDir).mode & 0o777, 0o700);
     assert.equal(readFileSync(join(o.workDir, rel), 'utf8'), `---\ntitle: "${CANARY} title"\n---\n${CANARY} body\n`);
-    assert.equal(readFileSync(join(o.workDir, 'filtered/team/2026-11-18-memory-two.md'), 'utf8'), 'second note\n');
+    assert.equal(readFileSync(join(o.workDir, 'filtered/work/2026-11-18-memory-two.md'), 'utf8'), 'second note\n');
     assert.equal(statSync(join(o.workDir, rel)).mode & 0o777, 0o600);
     o.cleanup();
     assert.ok(!existsSync(o.workDir));
@@ -135,4 +135,88 @@ test('two previews never share a key (a fresh random key per sealRun)', () => {
     destroySealed(a);
     destroySealed(b);
   }
+});
+
+// Bulk import (docs/plans/2026-12-01-bulk-import-preview.md KTD7, KTD9): an upload keeps one sealed run per
+// part for up to 24 hours (moved out of the stale-run sweep), and the commit rebuilds ONE run directory from
+// every part of a scope.
+
+function makeTree(names: Record<string, string>): string {
+  const root = safeMkdtemp(join(tmpdir(), 'zeusi-seal-'));
+  const run = join(root, 'run-tree');
+  for (const [rel, text] of Object.entries(names)) {
+    mkdirSync(join(run, ...rel.split('/').slice(0, -1)), { recursive: true, mode: 0o700 });
+    writeFileSync(join(run, ...rel.split('/')), text, { mode: 0o600 });
+  }
+  return run;
+}
+
+test('unsealInto: two parts sealed under different keys rebuild one directory with the union of their files, bytes intact', () => {
+  const a = sealRun(makeTree({ 'tree/client/CLIENT/a/x.md': `x ${CANARY}\n`, 'tree/client/CLIENT/y.md': 'y\n' }));
+  const b = sealRun(makeTree({ 'tree/client/CLIENT/a/z.md': 'z\n', 'tree/client/notes/w.md': 'w\n' }));
+  const parent = join(safeMkdtemp(join(tmpdir(), 'zeusi-seal-')), 'runs');
+  mkdirSync(parent, { mode: 0o700 });
+  try {
+    assert.ok(!a.key!.equals(b.key!), 'one key per part');
+    const o = unsealRun(a, parent, () => true);
+    try {
+      unsealInto(b, o.workDir);
+      const got = allFiles(o.workDir).map((f) => relative(o.workDir, f)).sort();
+      assert.deepEqual(got, ['tree/client/CLIENT/a/x.md', 'tree/client/CLIENT/a/z.md', 'tree/client/CLIENT/y.md', 'tree/client/notes/w.md']);
+      assert.equal(readFileSync(join(o.workDir, 'tree/client/CLIENT/a/x.md'), 'utf8'), `x ${CANARY}\n`);
+      assert.equal(readFileSync(join(o.workDir, 'tree/client/notes/w.md'), 'utf8'), 'w\n');
+      for (const f of allFiles(o.workDir)) assert.equal(statSync(f).mode & 0o777, 0o600);
+    } finally {
+      o.cleanup();
+    }
+    assert.equal(readdirSync(join(b.dir, SEALED_DIR)).length, 2, 'the sealed part is untouched (a failed commit can be retried)');
+  } finally {
+    destroySealed(a);
+    destroySealed(b);
+  }
+});
+
+test('unsealInto never writes over an existing file, refuses a destroyed or tampered part, and refuses a target that is not a real directory', () => {
+  const a = sealRun(makeTree({ 'tree/work/n/x.md': 'first\n' }));
+  const dup = sealRun(makeTree({ 'tree/work/n/x.md': 'second\n' }));
+  const gone = sealRun(makeTree({ 'tree/work/n/q.md': 'q\n' }));
+  const bad = sealRun(makeTree({ 'tree/work/n/t.md': 't\n' }));
+  const parent = join(safeMkdtemp(join(tmpdir(), 'zeusi-seal-')), 'runs');
+  mkdirSync(parent, { mode: 0o700 });
+  const o = unsealRun(a, parent, () => true);
+  try {
+    assert.throws(() => unsealInto(dup, o.workDir), /EEXIST/);
+    assert.equal(readFileSync(join(o.workDir, 'tree/work/n/x.md'), 'utf8'), 'first\n', 'the existing file keeps its bytes');
+    destroySealed(gone);
+    assert.throws(() => unsealInto(gone, o.workDir), /key is gone/);
+    assert.ok(!existsSync(join(o.workDir, 'tree/work/n/q.md')));
+    const f = join(bad.dir, SEALED_DIR, bad.entries.get('tree/work/n/t.md')!);
+    const bytes = readFileSync(f);
+    bytes[bytes.length - 1]! ^= 1;
+    writeFileSync(f, bytes);
+    assert.throws(() => unsealInto(bad, o.workDir), SealError);
+    assert.ok(!existsSync(join(o.workDir, 'tree/work/n/t.md')));
+    assert.throws(() => unsealInto(a, join(parent, 'missing')), SealError);
+  } finally {
+    o.cleanup();
+    for (const s of [a, dup, gone, bad]) destroySealed(s);
+  }
+});
+
+test('relocateSealed moves a sealed run under another parent: it still opens there, the old path is gone, destroySealed removes the new one', () => {
+  const s = sealRun(makeTree({ 'tree/work/k/x.md': `kept ${CANARY}\n` }));
+  const old = s.dir;
+  const kept = join(safeMkdtemp(join(tmpdir(), 'zeusi-seal-')), 'kept');
+  mkdirSync(kept, { mode: 0o700 });
+  try {
+    relocateSealed(s, kept);
+    assert.ok(!existsSync(old));
+    assert.equal(relative(kept, s.dir), 'run-tree');
+    assert.equal(readSealed(s, 'tree/work/k/x.md')!.toString('utf8'), `kept ${CANARY}\n`);
+    assert.ok(!allFiles(kept).some((f) => readFileSync(f).includes(Buffer.from(CANARY))), 'still sealed');
+    assert.throws(() => relocateSealed(s, kept), SealError, 'never over an existing entry');
+  } finally {
+    destroySealed(s);
+  }
+  assert.ok(!existsSync(s.dir));
 });

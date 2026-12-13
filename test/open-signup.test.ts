@@ -1,16 +1,17 @@
 // U4 (docs/plans/2026-11-18-open-signup-workspaces-plan.md): open GitHub sign-up end to end on the
-// hosted handler (127.0.0.1, FAKE GitHub). operator members keep the team workspace and its unchanged
-// consent screen; every other GitHub identity gets its own personal workspace, created once and
-// reused by GitHub user id. Nobody is special-cased by email domain (an operator address does not make a visitor a
-// operator member). Every sign-in outcome is audited with allowlisted fields only.
+// hosted handler (127.0.0.1, FAKE GitHub). Sovra members choose at consent between the Sovra workspace
+// and their own (docs/plans/2026-11-22-oauth-workspace-chooser.md); every other GitHub identity gets
+// its own personal workspace, created once and
+// reused by GitHub user id. Nobody is special-cased (Johnny's sovra.ch email does not make him a
+// Sovra member). Every sign-in outcome is audited with allowlisted fields only.
 import { test, before, after } from 'node:test';
 import assert from 'node:assert/strict';
 import type { Db } from '../src/db.ts';
-import { isOperatorMember } from '../src/mcp-oauth-github.ts';
+import { isWorkMember } from '../src/mcp-oauth-github.ts';
 import { AUDIT_FIELDS } from '../src/signin-audit.ts';
 import { TENANT_ID_RE } from '../src/tenant-ddl.ts';
 import { IDENTITIES, serviceHome, signIn, startTenantHosted, STRANGER_EMAIL, HOTMAIL, toConsent, dcrClient, send, type TenantHarness } from './helpers/hosted-tenants.ts';
-import { asOwner, plantTeam, tenantTestDb } from './helpers/tenant-fixture.ts';
+import { asOwner, plantWork, tenantTestDb } from './helpers/tenant-fixture.ts';
 
 let db: Db;
 let home: string;
@@ -18,7 +19,7 @@ let h: TenantHarness;
 
 before(async () => {
   db = await tenantTestDb();
-  await plantTeam(db);
+  await plantWork(db);
   home = serviceHome();
   // Flow tests, not limit tests (test/signup-limits.test.ts): every sign-in here comes from one test IP.
   h = await startTenantHosted({ db, home, limits: { signupPerIp: 50, signupGlobal: 50 } });
@@ -61,10 +62,10 @@ test('open sign-up (AE2): the same GitHub id with a changed login reuses its wor
   assert.ok(auditObjs().some((x) => x['github_id'] === 105 && x['action'] === 'reuse' && x['outcome'] === 'ok' && x['login'] === 'stranger2'));
 });
 
-test('open sign-up (R4): an open GitHub user and a near-miss email get personal workspaces, never the team workspace', async () => {
-  assert.equal(isOperatorMember(IDENTITIES['gh-visitor']!), false);
-  assert.equal(isOperatorMember(IDENTITIES['gh-hotmail']!), false);
-  for (const [code, login] of [['gh-visitor', 'open-user'], ['gh-hotmail', 'hot-user']] as const) {
+test('open sign-up (R4): Johnny (a sovra.ch email that is not a Sovra member) and the hotmail near-miss get personal workspaces, never Sovra', async () => {
+  assert.equal(isWorkMember(IDENTITIES['gh-johnny']!), false);
+  assert.equal(isWorkMember(IDENTITIES['gh-hotmail']!), false);
+  for (const [code, login] of [['gh-johnny', 'johnny763'], ['gh-hotmail', 'hot-user']] as const) {
     const s = await signIn(h, code);
     assert.match(s.consent.body, /Your personal workspace/);
     const g = h.store.list().grants.find((x) => x.login === login)!;
@@ -76,16 +77,16 @@ test('open sign-up (R4): an open GitHub user and a near-miss email get personal 
   assert.ok(!JSON.stringify(h.audits).includes(HOTMAIL));
 });
 
-test('open sign-up (R1, R13): operator members reach the unchanged the team consent; no catalog row is made for them; their grants read team', async () => {
+test('open sign-up (R1, R13): Sovra members get the workspace chooser; the team pick makes no catalog row and their grants read work', async () => {
   const before0 = await catalog();
-  for (const code of ['gh-login', 'gh-operator', 'gh-gmail']) {
-    const s = await signIn(h, code);
-    assert.ok(!/personal workspace/i.test(s.consent.body), code);
-    assert.match(s.consent.body, /Allow read-only access to Zeusi/);
+  for (const code of ['gh-login', 'gh-work', 'gh-gmail']) {
+    const s = await signIn(h, code, undefined, 'work');
+    assert.deepEqual([...s.consent.body.matchAll(/<input type="radio" name="workspace" value="([a-z]+)" required>/g)].map((m) => m[1]), ['work', 'personal'], `${code}: the chooser, nothing preselected`);
+    assert.match(s.consent.body, /Allow access to Zeusi\?/);
   }
   assert.deepEqual(await catalog(), before0);
   for (const id of [101, 102, 103]) assert.equal(await h.dir!.lookup(`github:${id}`), null);
-  for (const login of ['OperatorOwner', 'operator-bot', 'other-name']) assert.equal(h.store.list().grants.find((g) => g.login === login)!.tenant, 'work');
+  for (const login of ['OperatorOwner', 'work-bot', 'other-name']) assert.equal(h.store.list().grants.find((g) => g.login === login)!.tenant, 'work');
   assert.ok(auditObjs().filter((x) => x['action'] === 'signin').every((x) => x['tenant_id'] === 'work' && x['outcome'] === 'ok'));
 });
 
@@ -116,7 +117,7 @@ test('open sign-up: deny at consent issues no grant (the empty workspace stays);
   }
 });
 
-test('open sign-up: a workspace directory outage or no directory at all is a static 503 "not available", no grant; operator members still sign in', async () => {
+test('open sign-up: a workspace directory outage or no directory at all is a static 503 "not available", no grant; Sovra members still sign in', async () => {
   const down = await startTenantHosted({
     db, home, tenants: { lookup: async () => { throw new Error('ECONNREFUSED db.internal password=hunter2'); }, provision: async () => { throw new Error('x'); } },
   });
@@ -129,7 +130,10 @@ test('open sign-up: a workspace directory outage or no directory at all is a sta
       assert.match(consent.body, /New workspaces are not available/);
       for (const leak of ['hunter2', 'db.internal', 'ECONNREFUSED', 'newbie']) assert.ok(!consent.body.includes(leak), leak);
       assert.equal(hh.store.list().grants.length, 0);
-      await signIn(hh, 'gh-login');
+      const m = await signIn(hh, 'gh-login', undefined, 'work');
+      // The chooser still renders: the personal option is not called "new, empty" (unknown), and nothing leaks.
+      assert.doesNotMatch(m.consent.body, /new, empty/);
+      for (const leak of ['hunter2', 'db.internal', 'ECONNREFUSED']) assert.ok(!m.consent.body.includes(leak), leak);
       assert.equal(hh.store.list().grants[0]!.tenant, 'work');
     }
     assert.ok(down.audits.some((l) => /"action":"error","outcome":"failed"/.test(l)));

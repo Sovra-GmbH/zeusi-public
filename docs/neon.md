@@ -1,22 +1,28 @@
 # Neon facts and connection setup
 
-Hostnames and passwords are never written here.
+Neon details checked on 14 Nov 2026. Hostnames and passwords are never written here.
 
 ## Server
 
 - **PostgreSQL 18.7**, with **pgvector 0.8.7**. The plan assumed PG17 (KTD4 / OD4). Neon runs 18.
+- Migrations 0001–0005 were applied on Neon main on 14 Nov 07:15 UTC, `applied_by` neondb_owner.
+- Migrations 0006, 0007 and 0008 are in this branch. They are **not applied on Neon**. the owner applies them (see `docs/self-check-U1-U4.md`).
 - The local test DB is PGlite, which is PostgreSQL 18.6 with pgvector. It is the same major version as Neon.
 
 ## U11 backup: pg_dump must be version 18 or newer
 
-`pg_dump` must be at least the server's major version. Neon runs **18**. Install a PostgreSQL 18 client (`pg_dump` / `psql`) before taking a dump. A restore test needs PG 18 with pgvector locally.
+`pg_dump` must be at least the server's major version. Neon runs **18**. The Mini has Homebrew `pg_dump` / `psql` **17.11**, which cannot dump this server.
+
+U11 must install a PostgreSQL 18 client first, for example `postgresql@18`. The weekly restore test also needs PG 18 with pgvector locally.
+
+This build installed nothing, as the brief required.
 
 ## Connection model (KTD10, KTD11)
 
 | Who | How it connects | Where the secret lives |
 |---|---|---|
 | Role commands (`doctor`, `fact`, `vector-probe`, `wall report`, `wall audit`, later the importers) | A `~/.pg_service.conf` section (or `PGSERVICEFILE`). Template: `config/pg_service.example.conf` | Mini: Keychain item `zeusi-neon-<role>`, account `<role>`, read with `/usr/bin/security`. Box: `~/.pgpass` (0600) |
-| Owner commands, owner only (`migrate`, `wall allow`, `prove`, `embed-smoke`) | Owner URL names in `.env.local` (gitignored). The CLI loads `.env.local` only for these commands | 1Password, plus `.env.local` on the machine the operator migrates from |
+| Owner commands, the owner only (`migrate`, `wall allow`, `prove`, `embed-smoke`) | Owner URL names in `.env.local` (gitignored). The CLI loads `.env.local` only for these commands | 1Password, plus `.env.local` on the machine the owner migrates from |
 
 Every service must have `sslmode=verify-full`, `sslrootcert=system`, and `channel_binding=require`. The CLI enforces this in code:
 
@@ -56,10 +62,12 @@ ZEUSI_TRANSPORT=serverless node dist/cli.js doctor --service zeusi_ro
 
 One transaction: the transport uses one WebSocket `Client` (one server session) per command, never the HTTP one-shot `neon()` API. `search` still runs `BEGIN READ ONLY`, `SET LOCAL hnsw.ef_search = 100`, `SET LOCAL hnsw.iterative_scan = relaxed_order`, its queries and `ROLLBACK` in that one session, so the `SET LOCAL`s apply to the query (tested on PGlite, including a one-shot mutant that the test catches).
 
-## Operator checklist
+## Still to do on the Mini (the owner)
+
+On 14 Nov 2026 the Mini has no `~/.pg_service.conf` and no `~/.pgpass`. The Keychain items `zeusi-neon-zeusi_mini_ingest` and `zeusi-neon-zeusi_mini_backup` exist; each holds just a password (not checked against Neon).
 
 To make `npm start -- doctor` and `npm start -- doctor --roles` work:
 
 1. Copy `config/pg_service.example.conf` to `~/.pg_service.conf`.
-2. Fill in the hosts and database name from your password manager.
+2. Fill in the hosts and database name from the 1Password item.
 3. Run `chmod 600 ~/.pg_service.conf`.

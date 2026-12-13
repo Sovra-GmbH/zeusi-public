@@ -1,7 +1,7 @@
 // Tenant schema overlay for workspace encryption (C5; chip plan docs/plans/2026-11-19-c5-tenant-ddl.md,
 // parent plan docs/plans/2026-11-18-zeusi-workspace-encryption.md §4.6, §5.1, §5.2a, §8.1).
 //
-// A personal workspace schema is "the team migrations + overlay" (src/tenant-ddl.ts:1-30). The overlay is
+// A personal workspace schema is "Sovra migrations + overlay" (src/tenant-ddl.ts:1-30). The overlay is
 // owner-run SQL that needs no key and reads no content. It applies to `zt_*` schemas only: every builder
 // asserts TENANT_ID_RE, so it can never target `zeusi`, and nothing here adds a migration file.
 //

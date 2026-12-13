@@ -33,7 +33,7 @@ name = "vault-client"
 kind = "vault_note"
 scope = "client"
 root = "~/KnowledgeVault"
-include = ["ClientCo/**/*.md"]
+include = ["CLIENT/**/*.md"]
 
 [[source]]
 name = "vault-locks-and-decisions"
@@ -104,12 +104,12 @@ project = "northbank"
 content_scan = true
 
 [[source]]
-name = "hq-clientco"
+name = "hq-client"
 kind = "zeus_memory"
 scope = "client"
 root = "~/zeusi-sources/hq-export"
-include = ["clientco/*.md"]
-project = "clientco"
+include = ["client/*.md"]
+project = "client"
 
 [hq_export]
 held = []

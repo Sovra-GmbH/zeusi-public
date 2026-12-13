@@ -4,6 +4,14 @@
 // (635ca8f), BEFORE the C7 read route existed, with C7_GOLDEN_WRITE=1. Run-day dependent values (the
 // decision dates of the fixture and the uris that hash them) are normalised to D-<k> / HASH;
 // ABOUT_SOURCE_TS is normalised to ABOUT_TS so it does not drift with the calendar.
+// One later, targeted edit (#79): the 35 zeusi_search `notice` lines now hold PERSONAL_LEXICAL_NOTICE (src/search.ts,
+// the plain route's sentence) instead of the no-key notice. Nothing else in the golden changed.
+// A second targeted edit (docs/plans/2026-12-08-what-zeusi-is.md KTD6), regenerated with C7_GOLDEN_WRITE=1 and diffed
+// structurally: the 2 zeusi_startup outputs gain `what_zeusi_is`; the about search's sections parameter gains the
+// what-zeusi-is section in all 35 zeusi_search calls; that section joins the `about` hits of "what is zeusi" (first) and
+// "-harbor" (every section). Nothing else changed: no statement, other parameter or other output. Each later revision
+// of that section's text (WHAT_ZEUSI_IS; the "why" opening of 2026-12-08) was regenerated the same way and checked:
+// the old golden with the old text replaced by the new is byte for byte the new golden (39 places).
 // Mutant: change one SQL string (or one parameter) while moving it behind the read source -> red.
 import { test, before, after } from 'node:test';
 import assert from 'node:assert/strict';

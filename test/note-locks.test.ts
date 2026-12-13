@@ -141,7 +141,7 @@ test('note locks: STANDING_LOCK_PREFIXES is exactly Work/ops/ and Work/handbook/
   assert.deepEqual([...STANDING_LOCK_PREFIXES], ['Work/ops/', 'Work/handbook/']);
   assert.ok(isStandingPath('Work/ops/x.md'));
   assert.ok(isStandingPath('Work/handbook/deep/y.md'));
-  for (const p of ['Work/products/zeusi/x.md', 'Work/opsx/x.md', 'x/Work/ops/y.md', 'hq:team/x.md', 'team/40-ops/x.md']) assert.ok(!isStandingPath(p), p);
+  for (const p of ['Work/products/zeusi/x.md', 'Work/opsx/x.md', 'x/Work/ops/y.md', 'hq:work/x.md', 'work/40-ops/x.md']) assert.ok(!isStandingPath(p), p);
 });
 
 // ---------------------------------------------------------------------------
@@ -264,7 +264,7 @@ test('startup: facts first, then newest lock notes; 60 locks are all served (no 
 // ---------------------------------------------------------------------------
 // Scope isolation (RLS) for startup and context_for_task
 
-async function workScopeOnlyRole(e: Env): Promise<void> {
+async function workOnlyRole(e: Env): Promise<void> {
   await e.db.exec(`CREATE ROLE ${WORK_SCOPE_ONLY} NOLOGIN;
     GRANT USAGE ON SCHEMA zeusi TO ${WORK_SCOPE_ONLY};
     GRANT SELECT ON zeusi.notes, zeusi.facts, zeusi.facts_current, zeusi.decisions, zeusi.decisions_current, zeusi.people TO ${WORK_SCOPE_ONLY};
@@ -274,12 +274,12 @@ async function workScopeOnlyRole(e: Env): Promise<void> {
     CREATE POLICY test_locks_work_only ON zeusi.people FOR SELECT TO ${WORK_SCOPE_ONLY} USING (scope = 'work');`);
 }
 
-test('scope isolation: a product lock note is visible to zeusi_box_ro but never to a reader whose RLS reads team only (startup and context_for_task)', async () => {
+test('scope isolation: a product lock note is visible to zeusi_box_ro but never to a reader whose RLS reads work only (startup and context_for_task)', async () => {
   const e = await fresh();
   try {
     const TAPE = 'SYNTHETIC LOCK northbank: no wombatdeploy during London hours';
     await lockNote(e, { path: 'Work/ops/northbank-ops.md', title: 'Northbank ops (synthetic)', locks: [TAPE], scope: 'product', ts: '2026-11-17T00:00:00Z' });
-    await workScopeOnlyRole(e);
+    await workOnlyRole(e);
     const all = await mcp(e);
     const narrow = await mcp(e, { connectRead: asRole(e.db, WORK_SCOPE_ONLY) });
     try {
@@ -287,7 +287,7 @@ test('scope isolation: a product lock note is visible to zeusi_box_ro but never 
       const s = await narrow.call('zeusi_startup', {});
       assert.ok(!s.isError, s.text);
       assert.ok(!s.text.includes(TAPE) && !s.text.includes('northbank-ops'));
-      assert.ok(s.text.includes(OPS_LOCK_1), 'the shared lock is still there');
+      assert.ok(s.text.includes(OPS_LOCK_1), 'the work lock is still there');
       const task = { task: 'plan the wombatdeploy' };
       assert.ok((await all.call('zeusi_context_for_task', task)).text.includes(TAPE));
       const c = await narrow.call('zeusi_context_for_task', task);
@@ -375,9 +375,9 @@ test('context_for_task: note locks of any folder match by task terms (lock text 
 test('context_for_task: the caller\'s scope argument narrows lock items too (review F4; RLS still decides visibility)', async () => {
   const e = await fresh();
   try {
-    const TEAM_SCOPED = 'SYNTHETIC LOCK kiwiscope: team side';
+    const WORK_SCOPED = 'SYNTHETIC LOCK kiwiscope: work side';
     const TAPE_SCOPED = 'SYNTHETIC LOCK kiwiscope: northbank side';
-    await lockNote(e, { path: 'Work/products/kiwi/team.md', title: 'Kiwi team (synthetic)', locks: [TEAM_SCOPED], scope: 'work' });
+    await lockNote(e, { path: 'Work/products/kiwi/work.md', title: 'Kiwi work (synthetic)', locks: [WORK_SCOPED], scope: 'work' });
     await lockNote(e, { path: 'Work/products/kiwi/tape.md', title: 'Kiwi tape (synthetic)', locks: [TAPE_SCOPED], scope: 'product' });
     const h = await mcp(e);
     try {
@@ -386,8 +386,8 @@ test('context_for_task: the caller\'s scope argument narrows lock items too (rev
         assert.ok(!r.isError, r.text);
         return (r.json['items'] as Item[]).filter((i) => i.origin === 'note_lock').map((i) => `${i.scope}|${i.exact_words}`).sort();
       };
-      assert.deepEqual(await words({ task: 'kiwiscope' }), [`product|${TAPE_SCOPED}`, `work|${TEAM_SCOPED}`], 'no scope: both');
-      assert.deepEqual(await words({ task: 'kiwiscope', scope: 'work' }), [`work|${TEAM_SCOPED}`]);
+      assert.deepEqual(await words({ task: 'kiwiscope' }), [`product|${TAPE_SCOPED}`, `work|${WORK_SCOPED}`], 'no scope: both');
+      assert.deepEqual(await words({ task: 'kiwiscope', scope: 'work' }), [`work|${WORK_SCOPED}`]);
       assert.deepEqual(await words({ task: 'kiwiscope', scope: 'product' }), [`product|${TAPE_SCOPED}`]);
       assert.deepEqual(await words({ task: 'kiwiscope', scope: 'client' }), []);
     } finally {
@@ -468,7 +468,7 @@ test('decision links: source_note follows RLS (a reader that cannot see the note
   try {
     await lockNote(e, { path: 'Work/products/product/spec.md', title: 'Northbank spec (synthetic)', locks: [], scope: 'product' });
     await decision(e, { kind: 'go', words: 'SYNTHETIC: go for the emuspec', uri: 'vault:Work/products/product/spec.md', applies: [] });
-    await workScopeOnlyRole(e);
+    await workOnlyRole(e);
     const all = await mcp(e);
     const narrow = await mcp(e, { connectRead: asRole(e.db, WORK_SCOPE_ONLY) });
     try {
@@ -498,25 +498,25 @@ test('startup U5: a Northbank lock marked standing_locks is a startup rule; its 
   try {
     await lockNote(e, {
       path: 'Work/products/product/synthetic-broker-rules.md', title: 'Synthetic broker onboarding rules', scope: 'product', ts: '2026-11-15T00:00:00Z',
-      locks: ['SYNTHETIC PRODUCT: never ask a broker for a separate tick login', 'SYNTHETIC PRODUCT: wombat staging merge waits for the gate'],
+      locks: ['SYNTHETIC NORTHBANK: never ask a broker for a separate tick login', 'SYNTHETIC NORTHBANK: wombat staging merge waits for the gate'],
       fm: { standing_locks: ['1'] },
     });
     await lockNote(e, {
       path: 'Work/products/product/synthetic-unmarked.md', title: 'Synthetic unmarked', scope: 'product', ts: '2026-11-15T00:00:00Z',
-      locks: ['SYNTHETIC PRODUCT unmarked: numbat dashboards stay dark'],
+      locks: ['SYNTHETIC NORTHBANK unmarked: numbat dashboards stay dark'],
     });
     const h = await mcp(e);
     try {
       const s = (await h.call('zeusi_startup', {})).json;
       const rules = s['rules'] as Served[];
-      const t = rules.find((r) => r.text === 'SYNTHETIC PRODUCT: never ask a broker for a separate tick login');
+      const t = rules.find((r) => r.text === 'SYNTHETIC NORTHBANK: never ask a broker for a separate tick login');
       assert.ok(t, 'the marked lock is served');
       assert.equal(t.id, 'vault:Work/products/product/synthetic-broker-rules.md#lock-1');
       assert.equal(t.scope, 'product');
       assert.ok(!JSON.stringify(s).includes('wombat staging merge'), 'lock 2 is not marked: not a startup rule');
       assert.ok(!JSON.stringify(s).includes('numbat dashboards'), 'an unmarked Northbank note is not standing');
       assert.equal((s['rules_total'] as { note_lock: number }).note_lock, 5, '4 ops/meta locks + 1 marked Northbank lock');
-      // ranking: team rules before the product one
+      // ranking: work rules before the product one
       assert.ok(rules.findIndex((r) => r.scope === 'product') > rules.findIndex((r) => r.scope === 'work'));
       const c = await h.call('zeusi_context_for_task', { task: 'wombat staging merge gate' });
       assert.match(c.text, /wombat staging merge waits for the gate/, 'unpromoted current locks stay available to context_for_task');

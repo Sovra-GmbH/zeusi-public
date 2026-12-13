@@ -10,12 +10,13 @@ import {
   DECISION_EXAMPLE_JSONL, FILL_MEMORY_OFFER, fillMemoryLine, MCP_URL, RULE_EXAMPLE_NOTE, RULE_EXAMPLE_PATH, WELCOME_GREETING, WELCOME_MARKDOWN, welcomeMarkdown,
 } from '../src/about.ts';
 import { HQ_PROFILE } from '../src/importers/profile.ts';
+import { redirectAllowed } from '../src/mcp-oauth.ts';
 import { personalEmptyStates } from '../src/mcp-server.ts';
 import {
   ADMIN_LOGIN_SENTENCE, ALLOWED_ENCRYPTION, OVERCLAIM, OWNER_ENCRYPTION_LINE, overclaims, PRIVACY_KEY_DETAIL, serverCopy, SIGNED_IN_SENTENCE, siteOverclaims,
 } from './helpers/overclaim.ts';
 import { terminalLines } from './helpers/site-terminal.ts';
-import { hasNonRoleOperatorAddress } from './helpers/owner-terms.ts';
+import { OWNER_TERMS_RE } from './helpers/owner-terms.ts';
 
 const SITE = fileURLToPath(new URL('../site/', import.meta.url));
 const html = readFileSync(join(SITE, 'index.html'), 'utf8');
@@ -23,18 +24,20 @@ const js = readFileSync(join(SITE, 'connect.js'), 'utf8');
 const wow = readFileSync(join(SITE, 'wow.js'), 'utf8');
 const css = readFileSync(join(SITE, 'styles.css'), 'utf8');
 const URL_ = 'https://mcp.zeusi.dev/mcp';
-const FILM_FILES = ['zeusi-poster.jpg', 'zeusi-hero-loop-720p.webm', 'zeusi-hero-loop-720p.mp4', 'zeusi-explainer-full-1080p.mp4'];
-// The full film (data-sound-src) is the ONE absolute media URL: its public Vercel Blob object (the same bytes as
-// site/assets/film/zeusi-explainer-full-1080p.mp4, sha256 fee0b96a…8b8d, 39,406,821 bytes). Why not the same-origin
-// path: a <video> fetches with HTTP Range (Safari: bytes=0-1, then bytes=0-39406820, then bytes=2-…), and a
-// same-origin Vercel rewrite to Blob let the CDN cache ONE range slice and replay it for every later Range request
-// (206 bytes 0-1/39406821), so iOS Safari (and desktop Chrome) failed with "The film could not be loaded.". The Blob
-// URL answers each Range exactly. Never reintroduce that rewrite; pin this exact URL; refuse any other absolute URL.
-const FILM_SOUND_URL = 'https://mwukcp9aqefvqnk6.public.blob.vercel-storage.com/assets/film/zeusi-explainer-full-1080p.mp4';
-const FILM_SOUND_ATTR = ` data-sound-src="${FILM_SOUND_URL}"`;
+const FILM_FILES = ['zeusi-hero-poster.jpg', 'zeusi-hero-web.webm', 'zeusi-hero-web.mp4', 'zeusi-hero-web-720p.mp4', 'zeusi-hero-x.mp4'];
+// The 40-second film with sound (data-sound-src) is a plain same-origin static file. History: the earlier 70-second film
+// was served from a public Vercel Blob object, because a same-origin Vercel REWRITE to Blob let the CDN cache ONE range
+// slice and replay it for every later Range request (206 bytes 0-1/39406821), so iOS Safari (and desktop Chrome) failed
+// with "The film could not be loaded.". A rewrite or proxy must still never ship (see the Range test below). A static
+// file in site/ is answered by Vercel with every Range exact, so no Blob host is needed any more: no absolute media URL.
+const FILM_SOUND_SRC = 'assets/film/zeusi-hero-x.mp4';
+const GITHUB_PUBLIC_URL = 'https://github.com/Sovra-GmbH/zeusi-public';
+const GLAMA_CONNECTOR_URL = 'https://glama.ai/mcp/connectors/dev.zeusi.mcp/zeusi';
+const SHARE_DESCRIPTION = `Zeusi is a shared memory for your AI assistants. ${OWNER_ENCRYPTION_LINE} They search it before they ask you, and every answer cites its source. Walled-off items are never returned.`;
+const FILM_SOUND_ATTR = ` data-sound-src="${FILM_SOUND_SRC}"`;
 /** index.html without the one pinned absolute media attribute (asserted present exactly once). */
 const htmlNoSound = () => {
-  assert.equal(html.split(FILM_SOUND_ATTR).length - 1, 1, 'the Blob URL appears exactly once, as data-sound-src');
+  assert.equal(html.split(FILM_SOUND_ATTR).length - 1, 1, 'the sound film path appears exactly once, as data-sound-src');
   return html.replace(FILM_SOUND_ATTR, '');
 };
 const plain = (s: string) => s.replace(/<[^>]+>/g, ' ').replace(/&gt;/g, '>').replace(/&lt;/g, '<').replace(/&amp;/g, '&').replace(/&rsquo;/g, '’')
@@ -74,17 +77,90 @@ function siteFiles(dir = SITE): string[] {
 }
 
 const CLIENTS = [
+  ['grok-bot', 'Grok Bot'],
   ['claude', 'Claude'], ['claude-code', 'Claude Code'], ['chatgpt', 'ChatGPT'], ['cursor', 'Cursor'], ['vscode', 'VS Code'], ['gemini', 'Gemini CLI'], ['any', 'Any MCP client'],
 ] as const;
 
 test('site: hero and logo kept; the section and the hero button say Connect your AI', () => {
   assert.match(html, /<section class="hero"/);
   assert.match(html, /<svg [^>]*class="logo"/);
-  assert.match(html, /assets\/hero\.avif/);
+  assert.equal(html.split('<link rel="preload" as="image" href="assets/film/zeusi-hero-poster.jpg" type="image/jpeg" fetchpriority="high">').length - 1, 1, 'the film poster is preloaded once (it is the first thing on screen)');
   assert.match(html, /<h2 id="connect-title">Connect your AI<\/h2>/);
   assert.match(html, /<a class="btn btn-primary" href="#connect">Connect your AI<\/a>/);
   assert.doesNotMatch(html, /Connect to Claude/);
   assert.match(connectText, /Zeusi works with any assistant that speaks MCP, the open standard for AI connectors\./);
+});
+
+// ---------------------------------------------------------------------------------------------------
+// The hero refresh (typography first, one film stage, one primary button): what the restyle must not change.
+// Pixels are not pinned (the screenshots carry the look); the meaning is. These pins read real markup and CSS
+// code: CSS comments are stripped first, so a rule written only in a comment never counts.
+const heroOf = () => {
+  const start = html.indexOf('<section class="hero"');
+  assert.ok(start >= 0, 'the hero section');
+  return html.slice(start, html.indexOf('</section>', start) + '</section>'.length);
+};
+const cssCode = css.replace(/\/\*[\s\S]*?\*\//g, '');
+/** Every [selector, body] in the CSS code (rules nested in @media included; at-rule heads are not selectors). */
+const cssRules = () => [...cssCode.matchAll(/(?<=^|[;{}])\s*([^{};@\s][^{};]*?)\s*\{([^{}]*)\}/g)].map((m) => [m[1]!, m[2]!] as const);
+
+test('site (hero refresh): the hero words stay exact; one primary action, a secondary View on GitHub button, and only the brand link and the film controls besides them', () => {
+  const hero = heroOf();
+  assert.equal(plain(/<h1 id="hero-title">([\s\S]*?)<\/h1>/.exec(hero)?.[1] ?? '').trim(), 'The memory your agents share.');
+  assert.ok(hero.includes(`<p class="lede">${OWNER_ENCRYPTION_LINE}</p>`), 'the owner line is the hero lede, unbroken, directly under the headline');
+  assert.equal(plain(/<p class="lede">([\s\S]*?)<\/p>/.exec(hero)?.[1] ?? '').trim(), OWNER_ENCRYPTION_LINE);
+  assert.equal(plain(/<p class="sub">([\s\S]*?)<\/p>/.exec(hero)?.[1] ?? '').trim(), 'Search before you ask. Cite every answer. Walled-off items are never returned.');
+  assert.equal((hero.match(/btn-primary/g) ?? []).length, 1, 'one primary button in the hero');
+  assert.equal(hero.split('<a class="btn btn-primary" href="#connect">Connect your AI</a>').length - 1, 1, 'the one primary action, exact');
+  assert.equal(hero.split(`<a class="btn btn-secondary" href="${GITHUB_PUBLIC_URL}" target="_blank" rel="noopener">`).length - 1, 1, 'the secondary GitHub button, exact');
+  assert.equal(plain(/<a class="btn btn-secondary"[^>]*>([\s\S]*?)<\/a>/.exec(hero)?.[1] ?? '').trim(), 'View on GitHub');
+  // Every link and button in the hero, in source order: "Connect your AI" stays the one primary; the GitHub link is secondary.
+  assert.deepEqual([...hero.matchAll(/<(?:a|button)\b[^>]*>/g)].map((m) => m[0]), [
+    '<a class="brand" href="./" aria-label="zeusi home">',
+    '<a class="btn btn-primary" href="#connect">',
+    '<button type="button" class="film-play" hidden>',
+    '<button type="button" class="film-pause" hidden>',
+    `<a class="btn btn-secondary" href="${GITHUB_PUBLIC_URL}" target="_blank" rel="noopener">`,
+  ]);
+  assert.doesNotMatch(hero, /<(?:input|select|textarea|form|details|summary|iframe|video|audio|object|embed)\b|\brole="(?:button|link)"|\btabindex=/i, 'no other control in the hero');
+  assert.deepEqual([...hero.matchAll(/href="(https?:[^"]*)"/g)].map((m) => m[1]), [GITHUB_PUBLIC_URL], 'the public repo is the only outbound link in the hero');
+});
+
+test('site (hero refresh): "Watch with sound" is styled as a secondary control; "Connect your AI" keeps the one orange fill', () => {
+  const filmPlay = cssRules().filter(([sel]) => /\.film-play(?![-\w])/.test(sel));
+  assert.ok(filmPlay.some(([sel]) => sel === '.film-play') && filmPlay.some(([sel]) => sel === '.film-play:hover'), 'the button and its hover rule exist');
+  for (const [sel, body] of filmPlay) {
+    assert.doesNotMatch(body, /\bbackground(?:-color)?:[^;]*(?:var\(--orange|#d98b45|#e59c58|rgb\(\s*217[\s,]+139[\s,]+69\s*\)|rgb\(\s*229[\s,]+156[\s,]+88\s*\))/i, `${sel}: no primary (orange) fill`);
+  }
+  assert.ok(cssRules().some(([sel, body]) => sel === '.btn-primary' && /^\s*background: var\(--orange\);/.test(body)), 'the orange fill stays on .btn-primary');
+  const secondary = cssRules().filter(([sel]) => /(?:^|\s)\.btn-secondary(?![\w-])/.test(sel));
+  assert.ok(secondary.some(([sel]) => sel === '.btn-secondary') && secondary.some(([sel]) => sel === '.btn-secondary:hover'), 'the secondary button and its hover rule exist');
+  for (const [sel, body] of secondary) {
+    assert.doesNotMatch(body, /\bbackground(?:-color)?:[^;]*(?:var\(--orange|#d98b45|#e59c58|rgb\(\s*217[\s,]+139[\s,]+69\s*\)|rgb\(\s*229[\s,]+156[\s,]+88\s*\))/i, `${sel}: no primary (orange) fill`);
+  }
+});
+
+test('site (hero refresh): source order is the logo, the film with its controls strip, then the words; the film poster is preloaded; no cat art', () => {
+  inOrder(heroOf(), ['<header class="hero-top">', '<a class="brand"', '<div class="film" id="film"', '<div class="film-frame">', '<div class="film-bar">', '<a class="btn btn-primary"', '<div class="hero-copy">', '<h1 id="hero-title">', '<p class="lede">', '<p class="sub">', '<div class="actions">'], 'hero source order');
+  assert.doesNotMatch(html, /hero-art|assets\/hero\./, 'the static cat art is superseded by the film');
+  assert.equal(html.split('<link rel="preload" as="image" href="assets/film/zeusi-hero-poster.jpg" type="image/jpeg" fetchpriority="high">').length - 1, 1, 'the poster preload, once');
+});
+
+test('site (hero refresh): the hero stage is static: no rule for the hero or its parts animates', () => {
+  const heroRules = cssRules().filter(([sel]) => /\.hero\b/.test(sel));
+  assert.ok(heroRules.length >= 6, `found ${heroRules.length} hero rules`);
+  for (const [sel, body] of heroRules) assert.doesNotMatch(body, /\banimation\b/i, `${sel}: no animation`);
+  assert.doesNotMatch(cssCode, /@keyframes\s+[\w-]*hero/i, 'no hero keyframes');
+});
+
+test('site (hero refresh): no social proof on the page and no share-image tags', () => {
+  // No customer logos, quotes, counts or ratings until real ones exist; no OG / share image in this pass.
+  assert.doesNotMatch(text, /\btrusted by\b|\btestimonials?\b|\bcustomers?\b|\bloved by\b|\bas seen (?:in|on)\b|[★☆⭐]|\b\d[\d,.]*\s*[kKmM]?\s*\+?\s*(?:teams|users|customers|companies|developers|people|installs|downloads)\b|\b[0-5](?:\.\d)?\s*(?:\/|out of)\s*5\b|\b(?:rated|ratings?)\b/i, 'no social proof');
+  assert.doesNotMatch(html, /<meta\b[^>]*\b(?:property|name)="(?:og|twitter):image/i, 'no og:image or twitter:image tag');
+  // Share text: the same already-published wording in the meta description, og:description and twitter:description.
+  assert.equal(/<meta name="description" content="([^"]*)">/.exec(html)?.[1], SHARE_DESCRIPTION);
+  assert.equal(/<meta property="og:description" content="([^"]*)">/.exec(html)?.[1], SHARE_DESCRIPTION);
+  assert.equal(/<meta name="twitter:description" content="([^"]*)">/.exec(html)?.[1], SHARE_DESCRIPTION);
 });
 
 test('site: one copyable server URL, with a Copy button hidden until the script runs, and a live region', () => {
@@ -147,12 +223,146 @@ test('site: Claude Code, ChatGPT, Cursor, VS Code, Gemini CLI and any-client ste
   inOrder(any.text, [URL_, 'Streamable HTTP', 'OAuth', 'OAuth 2.1', 'No OAuth?', 'Authorization: Bearer $ZEUSI_READ_TOKEN', 'Zeusi admin'], 'any');
 });
 
-test('site: "What happens when you sign in" (GitHub, which app and where, read-only) and three example prompts', () => {
+// Grok Bot is the first tab and the one open by default. Unlike every other tile, its steps are the site's own words,
+// not vendor UI labels: x.ai documents asking a Bot in chat to add an MCP server by URL (the path shown here) and a
+// desktop custom connector (not shown), so the panel names no menu. connect.js opens the LAST tab marked
+// aria-selected="true", so exactly one tab may carry it. Without JS the panels stack in markup order, so the Grok Bot
+// panel comes first as well.
+test('site: Grok Bot is the first tab and selected by default; its three steps start in chat (copyable prompt, the one URL, no invented menu)', () => {
+  const tablist = /<div class="tablist" role="tablist"[^>]*>([\s\S]*?)<\/div>/.exec(connect)?.[1] ?? '';
+  const tabs = tablist.match(/<button type="button" role="tab"[^>]*>.*?<\/button>/g) ?? [];
+  const first = tabs[0] ?? '';
+  assert.match(first, /^<button type="button" role="tab" id="tab-grok-bot" aria-controls="panel-grok-bot" /, 'the first tab is Grok Bot');
+  assert.equal(/<span class="tab-name">([^<]*)<\/span>/.exec(first)?.[1], 'Grok Bot', 'tab name');
+  assert.equal(/<span class="tab-kind">([^<]*)<\/span>/.exec(first)?.[1], 'App', 'tab kind');
+  // Selected by default: exactly one tab is marked selected and focusable, and it is Grok Bot.
+  assert.equal(tablist.split('aria-selected="true"').length - 1, 1, 'exactly one tab has aria-selected="true"');
+  assert.equal(tablist.split('tabindex="0"').length - 1, 1, 'exactly one tab has tabindex="0"');
+  assert.match(first, / aria-selected="true" tabindex="0">/, 'that tab is Grok Bot');
+
+  // Without JS the panels stack in markup order: Grok Bot leads, with its own heading.
+  const panels = [...connect.matchAll(/<div class="panel" id="panel-([a-z0-9-]+)"/g)].map((m) => m[1]);
+  assert.equal(panels[0], 'grok-bot', 'the first panel is Grok Bot');
+  const p = panel('grok-bot');
+  assert.ok(p.html.includes('<h3 class="panel-title">Grok Bot</h3>'), 'panel heading');
+
+  // Exactly three steps, word for word (tags removed, whitespace collapsed, the Copy button left out).
+  const steps = [...(/<ol class="steps">([\s\S]*?)<\/ol>/.exec(p.html)?.[1] ?? '').matchAll(/<li\b[^>]*>([\s\S]*?)<\/li>/g)]
+    .map((m) => m[1]!.replace(/<button\b[^>]*>[\s\S]*?<\/button>/g, '').replace(/<[^>]+>/g, '').replace(/\s+/g, ' ').trim());
+  assert.equal(steps.length, 3, 'exactly three steps');
+  assert.deepEqual(steps, [
+    'Ask your Grok Bot, in chat, to connect the Zeusi MCP server. You can paste this: Please connect the Zeusi MCP server at https://mcp.zeusi.dev/mcp',
+    'Sign in when it shows the connect card.',
+    'Sign in with GitHub and approve access.',
+  ]);
+
+  // The prompt is copyable: one Copy button, hidden until connect.js runs, whose target is in this panel, in a wrapped
+  // code block, and holds exactly the prompt.
+  assert.deepEqual(p.html.match(/<button\b[^>]*>/g) ?? [], ['<button type="button" class="copy" data-copy="cmd-grok-bot" hidden>'], 'one Copy button, for cmd-grok-bot, hidden in the markup');
+  assert.equal(/<div class="code-block"><pre class="wrap"><code id="cmd-grok-bot">([^<]*)<\/code><\/pre>/.exec(p.html)?.[1],
+    'Please connect the Zeusi MCP server at https://mcp.zeusi.dev/mcp', 'the copy target: the prompt, in div.code-block > pre.wrap');
+  // The one URL: the server URL, and nothing else.
+  const urls = [...p.html.matchAll(/https?:\/\/[^\s"<]+/g)].map((m) => m[0]);
+  assert.ok(urls.length >= 1, 'the prompt names the server URL');
+  assert.deepEqual([...new Set(urls)], [URL_], 'the only URL is the server URL');
+
+  // No invented menu: no Settings or Connectors-style path in words, and none in structure (on this page every vendor
+  // UI label is a <strong> and every menu path uses &gt;).
+  for (const word of ['Customize', 'Settings', 'Add custom connector', 'Connectors', 'Channels']) {
+    assert.doesNotMatch(p.text, new RegExp(`\\b${word}\\b`, 'i'), `no invented menu: ${word}`);
+  }
+  assert.doesNotMatch(p.html, /<strong\b/, 'no <strong> (UI label) in the Grok Bot panel');
+  assert.ok(!p.html.includes('&gt;'), 'no &gt; (menu path) in the Grok Bot panel');
+});
+
+// The README describes the picker too. Its vendor-docs sentence still leaves Grok Bot out. For Grok Bot it names x.ai's
+// two documented ways to add a server by URL, says the site shows the chat one in its own words, and records the
+// 22 Nov 2026 production sign-in (DCR, the Cursor row's two redirect URIs) with a pointer to docs/mcp.md. It neither
+// calls Grok Bot verified nor says its sign-in is refused (review r1 of #60). The URIs stay out of the README, because
+// the shipped() scan bans the loopback host; the next test pins them in docs/mcp.md.
+test('site: the README lists Grok Bot first, names x.ai\'s by-URL paths (the site shows the chat one), and says its 22 Nov 2026 sign-in used redirects Zeusi already accepts', () => {
+  const readme = readFileSync(join(SITE, 'README.md'), 'utf8');
+  const bullet = readme.split('\n').find((l) => l.startsWith('  - **Connect your AI**:')) ?? '';
+  assert.ok(bullet.includes('an app picker with exact steps for'), 'the Connect bullet names the picker');
+  const grok = bullet.indexOf('Grok Bot');
+  assert.ok(grok >= 0 && grok < bullet.indexOf('Claude (web & Desktop)'), 'Grok Bot comes before Claude (web & Desktop) in the picker list');
+  assert.ok(bullet.includes('except Grok Bot'), 'the vendor-docs sentence leaves Grok Bot out');
+  // One assertion for the Grok Bot sentences, so a failure lists every missing or leftover phrase at once.
+  const MUST = [
+    'ask a Bot in chat', '**Add a custom connector** under **Connect apps**', '**Remote HTTPS**', '**Server URL**',
+    'The site shows the chat path, in its own words.', 'no row of its own in that list',
+    'a production sign-in through the chat path worked on 22 Nov 2026',
+    'registered itself (DCR) with the same two redirect URIs as the Cursor row', 'which Zeusi already accepts',
+    '`docs/mcp.md`, "Any MCP client / Grok Bot"',
+  ];
+  const GONE = ['not one of the verified OAuth clients', 'no Settings path'];
+  assert.deepEqual([
+    ...MUST.filter((p) => !bullet.includes(p)).map((p) => `missing: ${p}`),
+    ...GONE.filter((p) => bullet.includes(p)).map((p) => `still there: ${p}`),
+    ...(/verified/i.test(bullet) ? ['uses the word "verified"'] : []),
+  ], [], 'the Grok Bot sentences of the Connect bullet');
+});
+
+// docs/mcp.md is where the README sends readers for the Grok Bot details, so it must say what the README promises:
+// Grok Bot signs in with OAuth (it is not in the bearer-only group), x.ai's two ways in, and the 22 Nov 2026 production
+// sign-in. Every absolute URL in the Grok Bot section is pinned, and each redirect it names is checked with
+// redirectAllowed from src/mcp-oauth.ts (the one owner of the allowlist, not a copy of it). So an invented Grok host,
+// client-id URL or CIMD URL turns this red, and so does a redirect the docs call allowed that Zeusi would refuse.
+test('site (README pointer): docs/mcp.md signs Grok Bot in with OAuth, not as a bearer-only client, and names only redirects Zeusi already allows', () => {
+  const XAI_DOCS = 'https://docs.x.ai/grok-bot/computer-and-apps';
+  const doc = readFileSync(fileURLToPath(new URL('../docs/mcp.md', import.meta.url)), 'utf8');
+  const hostedAt = doc.indexOf('\n### Connect: the hosted server (default)\n');
+  const grokAt = doc.indexOf('\n#### Any MCP client / Grok Bot\n');
+  const grokEnd = doc.indexOf('\n### ', grokAt + 1);
+  assert.ok(hostedAt >= 0 && grokAt > hostedAt && grokEnd > grokAt, 'the hosted-server section, then its "Any MCP client / Grok Bot" section');
+  const hostedLines = doc.slice(hostedAt, doc.indexOf('\n#### ', hostedAt)).split('\n');
+  const line = (prefix: string) => {
+    const found = hostedLines.filter((l) => l.startsWith(prefix));
+    assert.equal(found.length, 1, `one line starts with ${prefix}`);
+    return found[0]!;
+  };
+  const bearer = line('  - **Bearer token** (');
+  const oauth = line('  - **OAuth sign-in** (');
+  const grok = doc.slice(grokAt, grokEnd);
+  const missing = (where: string, hay: string, phrases: readonly string[]) => phrases.filter((p) => !hay.includes(p)).map((p) => `${where}: missing ${p}`);
+  // One assertion for the wording, so a failure lists every problem at once.
+  assert.deepEqual([
+    ...(bearer.includes('Grok Bot') ? ['the bearer line: still names Grok Bot'] : []),
+    ...missing('the bearer line', bearer, ['clients without OAuth', 'scripts']),
+    ...missing('the OAuth sign-in line', oauth, ['Gemini CLI, Grok Bot, or any MCP client', '(Grok Bot has no row there; see "Any MCP client / Grok Bot" below)']),
+    ...missing('the Grok Bot section', grok, [
+      // The any-client paragraph, kept as it was.
+      'with its published client metadata (CIMD) or dynamic registration (DCR); a desktop or CLI client must use a loopback redirect',
+      // The Grok Bot block: no token, x.ai's two ways in (UI labels as on the x.ai page), the production sign-in, the
+      // consent screen, no row in the hosting doc, and what happens if the redirect changes.
+      XAI_DOCS, 'Grok Bot signs in with OAuth and needs no token.', '**In chat**',
+      '**Connect apps**', '**Add a custom connector**', '**Remote HTTPS**', '**Server URL**', 'This path has not been tried with Zeusi yet.',
+      '22 Nov 2026', 'DCR', '`client_name` `Cursor`', 'Name it gave itself', 'no row of its own',
+      'Zeusi refuses the sign-in until that redirect is added from an official doc.',
+    ]),
+  ], [], 'docs/mcp.md says Grok Bot signs in with OAuth');
+  // Every absolute URL in the section, each redirect with redirectAllowed's verdict.
+  const NOT_REDIRECTS = new Set([URL_, XAI_DOCS, 'http://localhost', 'http://127.0.0.1']);
+  const urls = [...new Set(grok.match(/https?:\/\/[^\s`<>()"']+/g) ?? [])].sort();
+  assert.deepEqual(urls.map((u) => [u, NOT_REDIRECTS.has(u) ? 'not a redirect' : redirectAllowed(u) ? 'allowed' : 'refused']), [
+    ['http://127.0.0.1', 'not a redirect'], ['http://localhost', 'not a redirect'], ['http://localhost:8787/callback', 'allowed'],
+    [XAI_DOCS, 'not a redirect'], [URL_, 'not a redirect'], ['https://www.cursor.com/agents/mcp/oauth/callback', 'allowed'],
+  ], 'the only URLs: the server, the x.ai page, the two loopback examples and the two Cursor redirects, both allowed by redirectAllowed');
+});
+
+test('site: "What happens when you sign in" (GitHub, the Sovra member\'s workspace pick, which app and where, read-only team access) and three example prompts', () => {
   const signin = /<ol class="signin">([\s\S]*?)<\/ol>/.exec(connect)![1]!;
   assert.equal((signin.match(/<li>/g) ?? []).length, 3);
-  inOrder(plain(signin), ['Sign in with GitHub', 'Zeusi shows which app is asking', 'where access goes', 'You approve access once', 'writes into your own workspace only after you approve a preview', 'You never paste a token'], 'signin');
-  // Open sign-up (docs/plans/2026-11-18-open-signup-workspaces-plan.md R18): any GitHub account, its own empty workspace.
-  assert.match(plain(signin), /Any GitHub account works\. You get your own workspace\. It is separate from everyone else.s and starts empty\./);
+  inOrder(plain(signin), [
+    'Sign in with GitHub', 'Zeusi shows which app is asking', 'where access goes', 'You approve access once', 'Access to the Sovra team workspace is always read-only',
+    'filling your memory is only after you approve a preview',
+    'a nightly sync you set up adds, updates and removes the listed notes with no preview step', 'You never paste a token',
+  ], 'signin');
+  // Open sign-up (docs/plans/2026-11-18-open-signup-workspaces-plan.md R18): any GitHub account; most get their own empty
+  // workspace, and a Sovra member picks the workspace at consent (docs/plans/2026-11-22-oauth-workspace-chooser.md R15).
+  assert.match(plain(signin), /Any GitHub account works\. Most accounts get their own empty personal workspace, separate from everyone else.s\./);
+  assert.match(plain(signin), /A Sovra member is asked which workspace the app may use: the Sovra team workspace, or their personal workspace \(created the first time they pick it\)\./);
+  assert.doesNotMatch(plain(signin), /You get your own workspace\. It is separate from everyone else.s and starts empty\./, 'not every account gets only its own workspace');
   assert.doesNotMatch(connect, /invited|allowlist|Only invited/i, 'no invited-only wording left');
   const prompts = connect.slice(connect.indexOf('<ul class="prompts">'));
   assert.equal((prompts.match(/<li>/g) ?? []).length, 3);
@@ -165,8 +375,9 @@ test('site: "What happens when you sign in" (GitHub, which app and where, read-o
 test('site: no personal name anywhere in site/ (copy, README, CSS comments, SVG titles)', () => {
   for (const f of siteFiles()) {
     if (/\.(avif|webp|jpg|png|mp4|webm)$/.test(f)) continue;
-    assert.equal(hasNonRoleOperatorAddress(readFileSync(f, 'utf8')), false, f);
+    assert.doesNotMatch(readFileSync(f, 'utf8'), OWNER_TERMS_RE, f);
   }
+  assert.doesNotMatch(text, /\bas [A-Z][a-z]+Lastname\b/);
 });
 
 test('site: the only scripts are connect.js and wow.js (same origin, defer); no network, eval, HTML injection, inline script or style', () => {
@@ -193,13 +404,17 @@ test('site: no stdio checkout path, no token or secret, no infra ids, no third-p
   assert.ok(!html.includes(['hotmail', '.com'].join('')));
   assert.doesNotMatch(html, /neon\.tech|postgres(ql)?:\/\/|fly\.dev|\bvol_|\bprj_|\bteam_/i);
   assert.doesNotMatch(html, /<iframe/i);
-  // Only the pinned film URL is absolute, and it is requested only on "Watch with sound" (see FILM_SOUND_URL).
-  assert.doesNotMatch(htmlNoSound(), /(src|href|srcset)="(https?:)?\/\//i, 'no third-party request');
-  assert.doesNotMatch(html, /github\.com\/the team|repo(sitory)? is public|open source/i, 'no claim about the repo');
+  // Page-load requests stay same-origin. Absolute hrefs are navigations, not fetches: the public repo in the hero
+  // and the Glama connector listing in the footer.
+  // The full film URL is requested only on "Watch with sound" (see FILM_SOUND_SRC) and is already stripped here.
+  assert.doesNotMatch(htmlNoSound(), /(src|srcset)="(https?:)?\/\//i, 'no third-party request');
+  assert.deepEqual([...htmlNoSound().matchAll(/href="((?:https?:)?\/\/[^"]+)"/g)].map((m) => m[1]), [GITHUB_PUBLIC_URL, GLAMA_CONNECTOR_URL], 'the public repo and the Glama listing are the only absolute hrefs');
+  assert.equal(html.split(GITHUB_PUBLIC_URL).length - 1, 1, 'the public repo URL once');
+  assert.doesNotMatch(html.split(GITHUB_PUBLIC_URL).join(' '), /github\.com\/Sovra|repo(sitory)? is public|open source/i, 'no other repo claim or Sovra GitHub link');
   const imgs = [...htmlNoSound().matchAll(/(?:src|srcset)="([^"]+)"/g)].map((m) => m[1]);
-  assert.deepEqual(imgs.filter((s) => !/^assets\/(hero\.(avif|webp|jpg)|film\/(zeusi-poster\.jpg|zeusi-hero-loop-720p\.(webm|mp4)|zeusi-explainer-full-1080p\.mp4))$/.test(s!) && s !== 'connect.js' && s !== 'wow.js'), [], 'no vendor logo images');
-  assert.deepEqual(readdirSync(join(SITE, 'assets')).sort(), ['film', 'hero.avif', 'hero.jpg', 'hero.webp']);
-  assert.deepEqual(readdirSync(join(SITE, 'assets', 'film')).sort(), FILM_FILES.slice().sort(), 'only the four delivered film files');
+  assert.deepEqual(imgs.filter((s) => !/^assets\/film\/(zeusi-hero-poster\.jpg|zeusi-hero-web(-720p)?\.(webm|mp4)|zeusi-hero-x\.mp4)$/.test(s!) && s !== 'connect.js' && s !== 'wow.js'), [], 'no vendor logo images');
+  assert.deepEqual(readdirSync(join(SITE, 'assets')).sort(), ['film']);
+  assert.deepEqual(readdirSync(join(SITE, 'assets', 'film')).sort(), FILM_FILES.slice().sort(), 'only the delivered film files');
 });
 
 test('site: a "What Zeusi is" section after Connect, with "speaks up first" and the honest "cannot force" line; no claim it runs tools by itself', () => {
@@ -217,7 +432,7 @@ test('site: a "What Zeusi is" section after Connect, with "speaks up first" and 
   assert.match(aboutText, /not an approval or a GO to act now/);
   assert.match(aboutText, /current, explicit approval/);
   assert.doesNotMatch(aboutText, /automatically (calls|runs)|always calls|will run|runs it for you/i, 'suggestion only');
-  assert.doesNotMatch(about, /plankiva|plankiva/i);
+  assert.doesNotMatch(about, /plankiva|plaankiva/i);
 });
 
 test('site (PR2 U10): a short first-run note inside #about: dry run first, "cannot run the import for you", no --real command, no path or secret', () => {
@@ -244,7 +459,7 @@ test('site (first run, U5): a numbered "Your first 5 minutes" guide between Conn
   assert.equal(steps.length, 5, 'five numbered steps');
   inOrder(gText, [
     `Add ${MCP_URL} as a connector`, 'Connect your AI',
-    'Sign in with GitHub and approve', 'No invite needed', 'your own workspace', 'starts empty',
+    'Sign in with GitHub and approve', 'No invite needed', 'your own workspace', 'if Zeusi asks which workspace to use, pick your personal one', 'starts empty',
     '"Run zeusi_startup"', `"${WELCOME_GREETING.replace(/\.$/, '').replace("'", '’')}"`,
     '"What can Zeusi do?"', 'zeusi://about',
     'Fill your memory', 'fill my memory', 'paste your notes', 'export', 'preview first', 'nothing is saved until you say yes',
@@ -255,20 +470,21 @@ test('site (first run, U5): a numbered "Your first 5 minutes" guide between Conn
   assert.match(FILL_MEMORY_OFFER, /^Want me to fill your memory now\? I'll show a preview first\./);
   assert.match(FILL_MEMORY_OFFER, /"fill my memory" and paste your notes, or point me at an export; nothing is saved until you say yes\.$/);
   assert.match(g, /<a href="#connect">Connect your AI<\/a>/, 'reuses the app-specific steps above (same page)');
-  assert.equal(hasNonRoleOperatorAddress(gText), false, 'no non-role operator address');
+  assert.doesNotMatch(gText, /OwnerFullName|Sovra/i, 'no owner name');
   assert.doesNotMatch(g, /Bearer|zeusi_[a-z2-7]{12}_|postgres|neon|fly\.dev|<script|https?:\/\/(?!mcp\.zeusi\.dev\/mcp)/i, 'no secret, infra or other URL');
 });
 
-test('site (review P2-6 of #31): the connect intro promises filling only for a personal workspace, only after a preview you approve', () => {
-  assert.match(plain(connect), /In a personal workspace it can also fill it: it writes only into that workspace, and only after you approve a preview\./);
+test('site (review P2-6 of #31): the connect intro promises personal-workspace writes: import after a preview, nightly sync with no preview step', () => {
+  assert.match(plain(connect), /In a personal workspace it can also write, only into that workspace: filling your memory is only after you approve a preview, and a nightly sync you set up adds, updates and removes the listed notes with no preview step\./);
   assert.doesNotMatch(plain(connect), /reads your workspace and writes only into it/, 'no unconditional write promise');
 });
 
 test('site (one URL): every MCP URL on the page is https://mcp.zeusi.dev/mcp', () => {
-  // The full film's Blob URL is the one non-MCP absolute URL (pinned in the film test), so it is left out here.
+  // The film's sound path is relative, so it never shows up here. The non-MCP URLs are the public repo
+  // link and the footer Glama connector listing.
   const urls = [...htmlNoSound().matchAll(/https?:\/\/[^\s"<]+/g)].map((m) => m[0]).filter((u) => !u.startsWith('http://www.w3.org/'));
   assert.ok(urls.length >= 6);
-  assert.deepEqual([...new Set(urls)], [MCP_URL]);
+  assert.deepEqual([...new Set(urls)], [GITHUB_PUBLIC_URL, MCP_URL, GLAMA_CONNECTOR_URL]);
 });
 
 // ---------------------------------------------------------------------------------------------------
@@ -286,9 +502,9 @@ const NOTE = 'Your workspace is kept apart from other users: another user’s Ze
   + ' Your workspace is not end-to-end encrypted.';
 
 test('site (wow, check g): no encryption claim beyond the owner line; the isolation note; no operator-blindness claim in the shipped HTML / JS / CSS / SVG', () => {
-  // Today: another user's Zeusi sign-in cannot read a workspace (src/tenants.ts router). With
-  // ZEUSI_WORKSPACE_ENCRYPTION=on, a new personal workspace is born encrypted (src/mcp.ts tenantSignupSetup,
-  // src/tenants.ts provision); its key opens only with a passkey, the recovery code or a live session (no operator path).
+  // Today: another user's Zeusi sign-in cannot read a workspace (src/tenants.ts router). The flag is on in production
+  // (encryption lane read 21 Nov 2026, Fly release v32), so a new personal workspace is born encrypted (src/mcp.ts:312,
+  // src/tenants.ts:840,847); its key opens only with a passkey, the recovery code or a live session (no operator path).
   // The server decrypts while you are signed in: nothing is end-to-end encrypted. Say no more than that. The list is
   // test/helpers/overclaim.ts (also run over the server's copy below and the live reply).
   // The one site exemption: the exact owner line (siteOverclaims).
@@ -299,9 +515,12 @@ test('site (wow, check g): no encryption claim beyond the owner line; the isolat
   const GONE = /New personal workspaces are encrypted|switched on|born encrypted|can read workspaces|before encryption/i;
   for (const [f, body] of shipped()) assert.doesNotMatch(body, GONE, f);
   assert.doesNotMatch(text, GONE, 'index.html as text');
-  // The whole note is there, word for word, exactly once; the owner line exactly once, in it.
+  // The whole note is there, word for word, exactly once. Visible text has the owner line twice: the hero lede
+  // and the note (the note itself is unchanged). The same line also appears in the three share descriptions
+  // (meta, og:description, twitter:description), so it is in the bytes five times.
   assert.equal(text.split(NOTE).length - 1, 1, 'the isolation note, word for word, once');
-  assert.equal(text.split(OWNER_ENCRYPTION_LINE).length - 1, 1, 'the owner line once');
+  assert.equal(text.split(OWNER_ENCRYPTION_LINE).length - 1, 2, 'the owner line twice in visible text: hero lede and isolation note');
+  assert.equal(html.split(OWNER_ENCRYPTION_LINE).length - 1, 5, 'the owner line also in the three share descriptions');
   assert.ok(html.includes(`cannot read it. ${OWNER_ENCRYPTION_LINE} It is not hidden`), 'the owner line, plain text, right after the isolation sentence');
   assert.match(text, /another user’s Zeusi sign-in cannot read it/);
   assert.equal(text.split('admin database login').length - 1, 1, 'admin login named once, in the note');
@@ -311,9 +530,9 @@ test('site (wow, check g): no encryption claim beyond the owner line; the isolat
   // "end-to-end" appears once, and only inside the one allowed negative sentence; "encrypt" only there and in the owner line.
   assert.equal(text.split('end-to-end').length - 1, 1, 'end-to-end once');
   assert.equal(text.split(ALLOWED_ENCRYPTION[0]!).length - 1, 1, 'the allowed sentence once');
-  assert.doesNotMatch(text.replace(ALLOWED_ENCRYPTION[0]!, ' ').replace(OWNER_ENCRYPTION_LINE, ' '), /end[- ]to[- ]end|encrypt|only you/i, 'no other end-to-end, encrypt or only-you');
-  // No the team or team-workspace mention in or next to the owner line (owner decision): the whole note names neither.
-  assert.doesNotMatch(NOTE, /team|team|operator/i, 'the note names no the team or team workspace');
+  assert.doesNotMatch(text.split(ALLOWED_ENCRYPTION[0]!).join(' ').split(OWNER_ENCRYPTION_LINE).join(' '), /end[- ]to[- ]end|encrypt|only you/i, 'no other end-to-end, encrypt or only-you');
+  // No Sovra or team-workspace mention in or next to the owner line (owner decision): the whole note names neither.
+  assert.doesNotMatch(NOTE, /sovra|team|operator/i, 'the note names no Sovra or team workspace');
   // The recovery code is named only in the exact Privacy key detail (owner decision; pinned in site-pages.test.ts).
   const KEY_DETAIL_FILE = join(SITE, 'privacy', 'index.html');
   for (const [f, body] of shipped()) {
@@ -336,7 +555,7 @@ test('site (wow, check g, review r1 F2): the over-claim list catches the brief\'
     'Admins can\'t see your workspace.', 'They can\'t see your notes.', 'It cannot read your notes.', 'Hidden from us.', 'Hidden from operators.',
     // Every positive "encrypted" other than the exact owner line is an over-claim, including the #53 sentences.
     'All workspaces are encrypted.', 'Every workspace is encrypted.', 'Existing workspaces are encrypted.', 'Your existing workspace is encrypted.',
-    'The team workspace is encrypted.', 'team workspaces are encrypted.', 'Your workspace is encrypted.', 'Your memory is stored encrypted.',
+    'The Sovra workspace is encrypted.', 'Sovra workspaces are encrypted.', 'Your workspace is encrypted.', 'Your memory is stored encrypted.',
     'New personal workspaces are encrypted end-to-end.', 'New personal workspaces are encrypted at rest and in backups.',
     'new personal workspaces are encrypted.', 'All New personal workspaces are encrypted.', 'Backups are encrypted.',
     'New personal workspaces are encrypted. Only you can read them.', 'A workspace made before encryption was switched on is not encrypted, but yours is encrypted.',
@@ -352,13 +571,13 @@ test('site (wow, check g, review r1 F2): the over-claim list catches the brief\'
     'Your memory is encrypted; only you hold the key.', 'Your memory is encrypted, only you hold the key.', 'your memory is encrypted. Only you hold the key.',
     'Your memory is encrypted. only you hold the key.', 'Your memory is encrypted. Only You hold the key.', 'Your memory is encrypted.  Only you hold the key.',
     'Your memory is encrypted. Only you hold the keys.', 'Your memory is encrypted. Only you hold a key.', 'Your memory is encrypted. Only you can hold the key.',
-    'Your memory is encrypted. Only you hold the key, not even the team.', 'Your memory is encrypted. Only you hold the key and nobody else.',
+    'Your memory is encrypted. Only you hold the key, not even Sovra.', 'Your memory is encrypted. Only you hold the key and nobody else.',
     'Your memory is fully encrypted. Only you hold the key.', 'Your notes are encrypted. Only you hold the key.', 'Your workspace is encrypted. Only you hold the key.',
     'Your memory is encrypted end-to-end. Only you hold the key.', 'Your memory is always encrypted. Only you hold the key.',
     'Your memory is encrypted. Only you hold the key. All workspaces are encrypted.', 'Your memory is encrypted. Only you hold the key. Every workspace is encrypted.',
-    'Your memory is encrypted. Only you hold the key. Not even the team can read it.', 'Your memory is encrypted. Only you hold the key. Nobody else can read it.',
-    'Your memory is encrypted. Only you hold the key. It is zero-knowledge.', 'Your memory is encrypted. Only you hold the key.the team cannot read it.',
-    'Your memory is encrypted. Only you hold the key. the team cannot read it.', 'Even Your memory is encrypted. Only you hold the key.',
+    'Your memory is encrypted. Only you hold the key. Not even Sovra can read it.', 'Your memory is encrypted. Only you hold the key. Nobody else can read it.',
+    'Your memory is encrypted. Only you hold the key. It is zero-knowledge.', 'Your memory is encrypted. Only you hold the key.Sovra cannot read it.',
+    'Your memory is encrypted. Only you hold the key. Sovra cannot read it.', 'Even Your memory is encrypted. Only you hold the key.',
   ];
   for (const b of BAD) {
     assert.ok(overclaims(b).length > 0, `not caught: ${b}`);
@@ -386,6 +605,7 @@ test('site (wow, check g, review r1 F2): the server\'s served copy (welcome, zeu
   assert.ok(copy.some(([, s]) => s.includes(WELCOME_MARKDOWN)), 'welcome');
   assert.ok(copy.some(([n]) => n === 'src/about.ts ABOUT_SUMMARY'), 'ABOUT_SUMMARY');
   assert.ok(copy.some(([n, s]) => n.startsWith('mcpInstructions(') && s.includes('zeusi_startup')), 'instructions');
+  assert.ok(copy.some(([n]) => n === 'src/local-embed-copy.ts MEANING_OFF_NOTICE') && copy.some(([n, s]) => n.startsWith('meaningPartialNotice(') && s.includes('3 of 10')), 'meaning search notices');
   for (const [name, body] of copy) assert.deepEqual(overclaims(body), [], name);
   // The site's encryption sentences are site-only: the server's copy carries none of them (not broadened).
   for (const [name, body] of copy) for (const a of [...ALLOWED_ENCRYPTION, OWNER_ENCRYPTION_LINE]) assert.ok(!body.includes(a), `${name}: ${a}`);
@@ -393,50 +613,50 @@ test('site (wow, check g, review r1 F2): the server\'s served copy (welcome, zeu
 
 test('site (wow, check a/e): no owner name, personal login, email, secret, token, key or internal host in any shipped file', () => {
   for (const [f, body] of shipped()) {
-    assert.equal(hasNonRoleOperatorAddress(body), false, `${f}: non-role operator address`);
+    assert.doesNotMatch(body, OWNER_TERMS_RE, `${f}: owner name or address`);
     assert.doesNotMatch(body, /zeusi_[a-z2-7]{12}_[A-Za-z0-9_-]{43}|zeusi_(at|rt|ac)_[A-Za-z0-9_-]{20,}|gh[pousr]_[A-Za-z0-9]{20,}|sk-[A-Za-z0-9]{20,}|AKIA[0-9A-Z]{16}|-----BEGIN/, `${f}: token or key`);
     assert.doesNotMatch(body, /neon\.tech|postgres(ql)?:\/\/|fly\.dev|\.internal\b|localhost|127\.0\.0\.1|\bvol_|\bprj_|\bteam_|org-[a-z]+-[a-z]+-\d+/i, `${f}: infra`);
     assert.doesNotMatch(body, /google-analytics|googletagmanager|gtag\(|plausible|segment\.|hotjar|fonts\.googleapis|cdn\.|unpkg|jsdelivr/i, `${f}: tracker, font or CDN`);
   }
-  // The only absolute origins in shipped files: the MCP URL, the SVG namespace and (index.html only, once) the
-  // full film's Blob URL.
+  // The only absolute origins in shipped files: the MCP URL, the SVG namespace, the footer Glama connector listing,
+  // and (index.html only) the public repo link.
   for (const [f, body] of shipped()) {
     if (f.endsWith('README.md')) continue;
     const origins = [...body.matchAll(/https?:\/\/[^\s"'<)]+/g)].map((m) => m[0]);
-    const allowed = (u: string) => u === MCP_URL || u === 'http://www.w3.org/2000/svg' || (f.endsWith('index.html') && u === FILM_SOUND_URL);
+    const allowed = (u: string) => u === MCP_URL || u === 'http://www.w3.org/2000/svg' || u === GLAMA_CONNECTOR_URL || (f.endsWith('index.html') && u === GITHUB_PUBLIC_URL);
     assert.deepEqual(origins.filter((u) => !allowed(u)), [], f);
-    if (!f.endsWith('index.html')) assert.ok(!body.includes('blob.vercel-storage.com'), `${f}: the Blob host only in index.html`);
+    assert.ok(!body.includes('blob.vercel-storage.com'), `${f}: no Blob host: every film file is same-origin`);
   }
 });
 
-test('site (wow, film): ONE config point (the data-*-src paths on #film); poster, loops and captions same-origin in assets/film/, the full film from its pinned Blob URL; no <video> in the markup', () => {
+test('site (wow, film): ONE config point (the data-*-src paths on #film); every film file is a same-origin path in assets/film/; no <video> in the markup', () => {
   const film = /<div class="film" id="film"[^>]*>/.exec(html)?.[0] ?? '';
   const at = (n: string) => new RegExp(`\\s${n}="([^"]*)"`).exec(film)?.[1];
-  // The four delivered files, pinned by path (swap a file in assets/film/ under the same name and nothing else changes).
-  assert.equal(at('data-poster-src'), 'assets/film/zeusi-poster.jpg');
-  assert.equal(at('data-loop-webm-src'), 'assets/film/zeusi-hero-loop-720p.webm');
-  assert.equal(at('data-loop-mp4-src'), 'assets/film/zeusi-hero-loop-720p.mp4');
-  // The full film: the exact public Blob URL (HTTP Range answered exactly; see FILM_SOUND_URL for why it is not the
-  // same-origin path behind a rewrite). The canonical bytes stay in site/assets/film/ under the same name.
-  assert.equal(at('data-sound-src'), FILM_SOUND_URL);
-  assert.ok(statSync(join(SITE, 'assets', 'film', 'zeusi-explainer-full-1080p.mp4')).size === 39_406_821, 'the canonical full-film bytes stay in the repo');
+  // The delivered files, pinned by path (swap a file in assets/film/ under the same name and nothing else changes).
+  assert.equal(at('data-poster-src'), 'assets/film/zeusi-hero-poster.jpg');
+  assert.equal(at('data-loop-mp4-small-src'), 'assets/film/zeusi-hero-web-720p.mp4');
+  assert.equal(at('data-loop-webm-src'), 'assets/film/zeusi-hero-web.webm');
+  assert.equal(at('data-loop-mp4-src'), 'assets/film/zeusi-hero-web.mp4');
+  // The 40-second film with sound: a same-origin static file (never behind a rewrite or proxy), under GitHub's 100 MB limit.
+  assert.equal(at('data-sound-src'), FILM_SOUND_SRC);
+  const soundBytes = statSync(join(SITE, 'assets', 'film', 'zeusi-hero-x.mp4')).size;
+  assert.ok(soundBytes > 1_000_000 && soundBytes < 50_000_000, `the sound film is a normal git file: ${soundBytes} bytes`);
   assert.equal(at('data-captions-src'), '');
   assert.equal(at('data-video-src'), undefined, 'the old single-URL attribute is retired');
-  // Every other media path on #film (and every src anywhere) is a same-origin relative path or empty: no other
-  // absolute, `//` or third-party URL.
+  // Every media path on #film is a same-origin relative path or empty: no absolute, `//` or third-party URL.
   const media = [...film.matchAll(/\s(data-[a-z0-9-]*src)="([^"]*)"/g)].map((m) => [m[1]!, m[2]!] as const);
-  assert.equal(media.length, 5);
-  for (const [n, v] of media.filter(([n]) => n !== 'data-sound-src')) {
+  assert.equal(media.length, 6);
+  for (const [n, v] of media) {
     assert.ok(v === '' || /^assets\/film\/[a-z0-9][a-z0-9._-]*\.(jpg|webm|mp4|vtt)$/i.test(v), `${n}: same-origin relative path or empty: ${v}`);
   }
-  assert.doesNotMatch(film.replace(FILM_SOUND_ATTR, ''), /(https?:)?\/\//i, 'no other absolute or protocol-relative URL on #film');
-  for (const [, v] of media.filter(([n, v]) => n !== 'data-sound-src' && v)) assert.ok(statSync(join(SITE, v)).isFile(), `exists: ${v}`);
-  // The visible poster is the same file, with its real size (no layout shift), lazy.
-  assert.match(html, /<img class="film-poster" src="assets\/film\/zeusi-poster\.jpg" width="1920" height="1080" alt="" loading="lazy" decoding="async">/);
+  assert.doesNotMatch(film, /(https?:)?\/\//i, 'no absolute or protocol-relative URL on #film');
+  for (const [, v] of media.filter(([, v]) => v)) assert.ok(statSync(join(SITE, v)).isFile(), `exists: ${v}`);
+  // The visible poster is the same file, with its real size (no layout shift). It is the first thing on screen: eager, high priority.
+  assert.match(html, /<img class="film-poster" src="assets\/film\/zeusi-hero-poster\.jpg" width="1920" height="1080" alt="[^"]+" fetchpriority="high" decoding="async">/);
   assert.equal(/<img class="film-poster" src="([^"]+)"/.exec(html)![1], at('data-poster-src'), 'the <img> and data-poster-src name the same poster');
-  // No media element in the markup: nothing can preload; wow.js makes them when wanted.
-  assert.doesNotMatch(html, /<video|<source[^>]*\.(mp4|webm)|<track|<link[^>]*(film\/|\.mp4|\.webm|as="video")/i, 'no media element and no film preload in the markup');
-  assert.doesNotMatch(html.replace(film, '') + wow + css, /zeusi-explainer|1080p/, 'the full film path appears only in data-sound-src, never in a preload, a <source>, CSS or the script');
+  // No media element in the markup: nothing can preload a video; wow.js makes them when wanted.
+  assert.doesNotMatch(html, /<video|<source[^>]*\.(mp4|webm)|<track|<link[^>]*(\.mp4|\.webm|as="video")/i, 'no media element and no film video preload in the markup');
+  assert.doesNotMatch(html.replace(film, '') + wow + css, /zeusi-hero-x|zeusi-hero-web/, 'the film paths appear only on #film');
   assert.match(html, /<p class="film-soon">Film coming soon<\/p>/);
   assert.match(html, /<button type="button" class="film-play" hidden>Watch with sound<\/button>/, 'shown by wow.js only when data-sound-src is set');
   assert.match(css, /\.film\[data-sound-src\]:not\(\[data-sound-src=""\]\) \.film-soon \{ display: none; \}/, 'empty sound path: "Film coming soon"');
@@ -452,23 +672,23 @@ test('site (wow, film, Range fix): no same-origin rewrite to Blob ships; first l
     assert.throws(() => statSync(join(repo, f)), `${f} must not exist: no rewrite or proxy of the film`);
   }
   assert.ok(!siteFiles().some((f) => /vercel\.json$|_redirects$|middleware\.[jt]s$/.test(f)), 'no deploy config or edge proxy in site/');
-  // First load: the page, its CSS and scripts, the logo and favicon, the largest hero variant and the lazy poster.
+  // First load: the page, its CSS and scripts, the logo and favicon, the poster (no video).
   // No film video is in it (no <video>, no preload; the full film only on "Watch with sound").
-  const first = ['index.html', 'styles.css', 'connect.js', 'wow.js', 'logo.svg', 'favicon.svg', 'assets/hero.jpg', 'assets/film/zeusi-poster.jpg']
+  const first = ['index.html', 'styles.css', 'connect.js', 'wow.js', 'logo.svg', 'favicon.svg', 'logo-512.png', 'assets/film/zeusi-hero-poster.jpg']
     .reduce((n, f) => n + statSync(join(SITE, f)).size, 0);
-  assert.ok(first < 1_000_000, `first-load bytes ${first} stay well under 2 MB`);
-  assert.doesNotMatch(html, /<link[^>]*(preload|prefetch|preconnect|dns-prefetch)[^>]*(blob\.vercel-storage|film\/|\.mp4)/i, 'no preload or preconnect of the film');
-  // The README documents the one absolute URL and why the rewrite must not ship.
+  assert.ok(first < 700_000, `first-load bytes ${first} stay well under 2 MB`);
+  assert.doesNotMatch(html, /<link[^>]*(preload|prefetch|preconnect|dns-prefetch)[^>]*(blob\.vercel-storage|film\/[^"]*\.(mp4|webm))/i, 'no preload or preconnect of any film video');
+  // The README documents the sound film's static path and why a rewrite to Blob must not ship.
   const readme = readFileSync(join(SITE, 'README.md'), 'utf8');
-  assert.ok(readme.includes(FILM_SOUND_URL), 'README names the Blob URL');
+  assert.ok(readme.includes(FILM_SOUND_SRC), 'README names the sound film path');
   assert.match(readme, /Range/);
   assert.match(readme, /must not ship/i);
 });
 
-test('site (wow, film): the muted loop lists WebM before MP4, never the full film; the full film is made only by "Watch with sound"', () => {
+test('site (wow, film): the muted loop lists the phone MP4 (phones only), then WebM, then MP4, never the full film; the full film is made only by "Watch with sound"', () => {
   const body = /\(function film\(\) \{([\s\S]*?)\n {2}\}\)\(\);/.exec(wow)![1]!;
   // Loop: WebM first, then MP4, as <source> children; preload none; muted; only on scroll-in with motion allowed.
-  assert.match(body, /var loopSrcs = \[\[attr\('data-loop-webm-src'\), 'video\/webm'\], \[attr\('data-loop-mp4-src'\), 'video\/mp4'\]\]/);
+  assert.match(body, /var loopSrcs = \[\[attr\('data-loop-mp4-small-src'\), 'video\/mp4', '\(max-width: 820px\)'\], \[attr\('data-loop-webm-src'\), 'video\/webm'\], \[attr\('data-loop-mp4-src'\), 'video\/mp4'\]\]/);
   const makeLoop = /function makeLoop\(\) \{([\s\S]*?)\n {4}\}/.exec(body)![1]!;
   assert.match(makeLoop, /preload = 'none'/);
   assert.match(makeLoop, /v\.muted = true;/);
@@ -494,32 +714,33 @@ test('site (wow, film): the muted loop lists WebM before MP4, never the full fil
   assert.match(body, /if \(!soundSrc && loopSrcs\.length === 0\) return;/, 'nothing configured: nothing runs');
 });
 
-test('site (wow, film, review r1 F1/F3): every video goes below the overlay; the preview has an always-visible pause control', () => {
-  // Review r1 F1: the overlay stacks above the video, and the video is inserted below the overlay, so
-  // "Watch with sound" stays the hit target and its focus ring stays visible while the preview plays.
+test('site (wow, film, top fold): the controls sit in a strip UNDER the picture, never over the film\'s own captions; the preview has an always-visible pause control', () => {
   const rule = (sel: string) => [...css.matchAll(new RegExp(`(?:^|\\n)${sel.replace(/[.]/g, '\\.')} \\{([^}]*)\\}`, 'g'))].map((m) => m[1]!).join(';');
-  const z = (sel: string) => Number(/z-index:\s*(-?\d+)/.exec(rule(sel))?.[1] ?? 'NaN');
-  assert.ok(z('.film-overlay') >= 1, '.film-overlay has a z-index');
-  assert.match(rule('.film-overlay'), /position: absolute/);
-  assert.doesNotMatch(css, /\.film-video[^{]*\{[^}]*z-index/, 'the video never stacks itself above the overlay');
-  assert.doesNotMatch(css, /\.film-poster, \.film-video \{[^}]*z-index/);
-  assert.doesNotMatch(css, /\.film-overlay[^{]*\{[^}]*(pointer-events: none|opacity: 0|visibility: hidden)/, 'the overlay is never click-through or invisible while the preview plays');
-  assert.doesNotMatch(css, /\.film-playing[^{]*\.film-overlay/, 'no hover-only reveal of the overlay during the preview');
-  assert.match(wow, /function below\(v\) \{ frame\.insertBefore\(v, overlay/, 'videos go in before (below) the overlay');
+  // The picture is 16:9 and never cropped (contain, not cover); no control or text is positioned over it.
+  assert.match(rule('.film-poster, .film-video'), /object-fit: contain/, 'the picture is never cropped');
+  assert.doesNotMatch(css, /object-fit: cover/, 'nothing in the hero crops');
+  assert.match(rule('.film-frame'), /aspect-ratio: 16 \/ 9/);
+  for (const sel of ['.film-bar', '.film-pause', '.film-play']) assert.doesNotMatch(rule(sel), /position:\s*(absolute|fixed)/, `${sel} is in the flow under the picture`);
+  assert.doesNotMatch(css, /\.film-overlay/, 'no overlay on the picture any more');
+  assert.doesNotMatch(html, /film-overlay/);
+  assert.match(html, /<\/div>\n {8}<div class="film-bar">/, 'the strip follows the frame, it is not inside it');
+  assert.doesNotMatch(css, /\.film-bar[^{]*\{[^}]*(pointer-events: none|opacity: 0|visibility: hidden)/, 'the strip is never click-through or invisible');
+  assert.doesNotMatch(css, /\.film-video[^{]*\{[^}]*z-index/, 'the video never stacks itself above anything');
+  assert.match(wow, /function below\(v\) \{ frame\.appendChild\(v\); \}/, 'videos go into the frame, above the poster');
   assert.equal((wow.match(/below\(v\);/g) ?? []).length, 2, 'both the loop and the full film use below()');
-  assert.doesNotMatch(wow, /(frame|root)\.appendChild\(/, 'never appended after the overlay');
-  // Review r1 F3 (WCAG 2.2.2): a labelled, keyboard-reachable pause control while the muted preview plays;
-  // always visible (not only on hover), above the overlay, hidden until a preview exists and once sound plays.
-  assert.match(html, /<button type="button" class="film-pause" hidden>Pause preview<\/button>\n {8}<\/div>/, 'a native button inside .film-frame, after the overlay, hidden without JS');
-  assert.ok(z('.film-pause') > z('.film-overlay'), '.film-pause stacks above the overlay');
+  // WCAG 2.2.2: a labelled, keyboard-reachable pause control while the muted preview plays; always visible (not only
+  // on hover), hidden until a preview exists and once sound plays.
+  assert.match(html, /<button type="button" class="film-pause" hidden>Pause preview<\/button>\n {8}<\/div>/, 'a native button in the strip, hidden without JS');
   assert.match(css, /\.film-pause\[hidden\] \{ display: none; \}/);
   assert.doesNotMatch(css, /\.film-pause[^{]*\{[^}]*(opacity: 0|visibility: hidden|pointer-events: none)/, 'never hidden by hover-only styles');
-  assert.doesNotMatch(css, /\.film-playing[^{]*\.film-pause/, 'not tied to the overlay\'s hover reveal');
+  assert.doesNotMatch(css, /\.film-playing[^{]*\.film-pause/, 'not tied to a hover reveal');
   assert.match(wow, /pause\.textContent = loop && !loop\.paused \? 'Pause preview' : 'Play preview';/, 'label follows the real state');
   assert.match(wow, /pause\.hidden = !loop \|\| failed \|\| root\.classList\.contains\('film-sound'\);/);
   assert.match(wow, /v\.addEventListener\('pause', sync\)/);
   assert.match(wow, /userPaused = true;\n {10}loop\.pause\(\);/);
   assert.match(wow, /if \(root\.classList\.contains\('film-sound'\) \|\| userPaused\) return;/, 'a preview the user paused stays paused on scroll-in');
+  // Above the fold the preview starts at once: the observer fires on load for a film that is already on screen.
+  assert.match(wow, /\{ threshold: 0\.35 \}/);
 });
 
 test('site (wow, terminal): the static copy is the reply the server builds for a new, empty personal workspace (form B); reduced motion and screen readers handled', () => {
@@ -623,7 +844,7 @@ test('site (wow, remembers): example cards labelled as not real, values from the
   const title = /title: (.+)\n/.exec(RULE_EXAMPLE_NOTE)![1]!;
   const why = /---\n(Why: .+)\n$/.exec(RULE_EXAMPLE_NOTE)![1]!;
   inOrder(rText, ['Source', title, why, 'path', RULE_EXAMPLE_PATH, 'source_uri', uri, 'cite', '<source_uri> @ <source_ts>'], 'source card');
-  assert.doesNotMatch(r, /Northbank|the team|Plankiva|Plankiva/i, 'no real company or customer data');
+  assert.doesNotMatch(r, /Northbank|Sovra|Plaankiva|Plankiva/i, 'no real company or customer data');
   assert.match(wow, /if \(cards\.length === 0 \|\| reduce \|\| !hasIO\) return;/, 'static under reduced motion / no IO');
   assert.doesNotMatch(html, /class="[^"]*reveal-ready/, 'hidden state only ever added by wow.js');
 });

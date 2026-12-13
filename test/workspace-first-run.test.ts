@@ -17,19 +17,18 @@ import { SEARCH_SCOPES } from '../src/search.ts';
 import { TenantError } from '../src/tenants.ts';
 import { callTool, INIT, LIST, mcpPost, mintStatic, serviceHome, signIn, startTenantHosted, toolJson, type Resp, type TenantHarness } from './helpers/hosted-tenants.ts';
 import { tenantTestDb } from './helpers/tenant-fixture.ts';
-import { hasNonRoleOperatorAddress } from './helpers/owner-terms.ts';
 
 let db: Db;
 let home: string;
 let h: TenantHarness;
 let tok: string;
-let teamRead: string;
+let workRead: string;
 
 before(async () => {
   db = await tenantTestDb();
   home = serviceHome();
   const read = await mintStatic('read');
-  teamRead = read.token;
+  workRead = read.token;
   h = await startTenantHosted({
     db, home, tokensRows: [read.row], routerCacheMs: 0, limits: { signupPerIp: 50, signupGlobal: 50 }, hostedLimits: { perToken: 100_000, global: 100_000 },
   });
@@ -76,11 +75,16 @@ const READ_CASES: Record<string, Array<Record<string, unknown>>> = {
 test('first run: every read tool and alias on an empty workspace returns a friendly empty state (enumerated from tools/list)', async () => {
   assert.equal((await mcpPost(h.port, tok, INIT)).status, 200);
   const names = await listedTools(h.port, tok);
-  assert.ok(names.length >= 10, names.join(','));
+  assert.ok(names.length >= 5, names.join(','));
   assert.ok(!names.some((n) => /log_decision/.test(n)), 'no write tool in a personal workspace');
+  for (const alias of ['startup', 'search', 'context_for_task', 'prime', 'onboarding_status']) {
+    assert.equal(names.includes(alias), false, alias);
+  }
   const uncovered = names.filter((n) => !(n in READ_CASES) && n !== 'zeusi_search_feedback');
   assert.deepEqual(uncovered, [], 'every listed tool has a first-run case here');
-  for (const name of names) {
+  // Aliases stay callable even when unlisted (legacy clients / short names).
+  const callNames = [...names, 'startup', 'search', 'context_for_task', 'prime', 'onboarding_status'];
+  for (const name of callNames) {
     if (name === 'zeusi_search_feedback') continue;
     for (const args of READ_CASES[name]!) {
       const r = await mcpPost(h.port, tok, callTool(name, args));
@@ -114,14 +118,14 @@ test('first run: every read tool and alias on an empty workspace returns a frien
   }
 });
 
-test('first run: zeusi_search kind "about" returns the personal welcome sections (never the team\'s description), cited as zeusi://about#<slug>', async () => {
+test('first run: zeusi_search kind "about" returns the personal welcome sections (never Sovra\'s description), cited as zeusi://about#<slug>', async () => {
   for (const q of ['what can zeusi do', 'What can Zeusi do?', 'what is zeusi', 'own workspace', 'never store', 'filling your memory']) {
     const t = toolJson(await mcpPost(h.port, tok, callTool('zeusi_search', { query: q })));
     const about = t.json!['about'] as Array<{ source_uri: string; text: string }>;
     assert.ok(about.length > 0, q);
     for (const a of about) {
       assert.match(a.source_uri, /^zeusi:\/\/about#/);
-      assert.doesNotMatch(a.text, /Work/, `${q}: no team-workspace description in a personal workspace`);
+      assert.doesNotMatch(a.text, /Sovra/, `${q}: no Sovra description in a personal workspace`);
     }
   }
 });
@@ -166,8 +170,7 @@ test('first run: every listed resource and prompt answers; zeusi://about opens w
       'Secrets (passwords, API keys, tokens) or private client details', 'Filling your memory is coming', 'preview before anything is saved', `Server: ${MCP_URL}`]) {
       assert.ok(text.includes(must), `about: ${must}`);
     }
-    assert.equal(hasNonRoleOperatorAddress(text), false, 'no non-role operator address');
-    assert.doesNotMatch(text, /\bSovra\b/i, 'no company name');
+    assert.doesNotMatch(text, /Sovra|OwnerFullName/i, 'no Sovra description, no owner name');
     assert.doesNotMatch(text, /zeusi_log_decision/, 'read-only: the write tool is never named');
   }
   const tpl = result(await mcpPost(h.port, tok, rpc('resources/templates/list')));
@@ -181,12 +184,12 @@ test('first run: every listed resource and prompt answers; zeusi://about opens w
   }
 });
 
-test('first run: the team connections keep their about text and resources (no welcome, no lookup template)', async () => {
-  const r = result(await mcpPost(h.port, teamRead, rpc('resources/read', { uri: 'zeusi://about' })));
+test('first run: Sovra connections keep their about text and resources (no welcome, no lookup template)', async () => {
+  const r = result(await mcpPost(h.port, workRead, rpc('resources/read', { uri: 'zeusi://about' })));
   const text = String((r.result!['contents'] as Array<{ text: string }>)[0]!.text);
   assert.equal(text, aboutMarkdown(false));
   assert.ok(!text.includes("Hello, I'm Zeusi"));
-  const tpl = result(await mcpPost(h.port, teamRead, rpc('resources/templates/list')));
+  const tpl = result(await mcpPost(h.port, workRead, rpc('resources/templates/list')));
   assert.deepEqual(tpl.result!['resourceTemplates'], []);
 });
 

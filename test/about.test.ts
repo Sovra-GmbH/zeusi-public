@@ -14,7 +14,6 @@ import {
 import { defaultServeCheck, guardString } from '../src/mcp-wall.ts';
 import { ALL_TOOL_NAMES, MCP_INSTRUCTIONS, mcpInstructions, TOOL_ALIASES, TOOL_NAMES } from '../src/mcp-server.ts';
 import { withheld } from '../src/mcp-wall.ts';
-import { hasNonRoleOperatorAddress } from './helpers/owner-terms.ts';
 
 /** Same shapes as test/skill-startup.test.ts secretProblems (kept in sync by hand). */
 function secretProblems(text: string): string[] {
@@ -58,7 +57,7 @@ test('about: required substance (cat, model-agnostic, read-only default, invent=
     'shared, model-agnostic memory for decisions, digs, parked items and locks', 'named after a cat', 'read-only by default',
     'invent=NO', '<source_uri> @ <source_ts>', 'decision id', 'secrets', 'credentials', 'tokens', '2FA codes', 'client personal data',
     'hard wall', 'cannot force a model to call a tool or run a script', 'only instruct and offer prompts', 'command-line tool',
-    'always read-only',
+    'and a connector that signs in with OAuth to this Sovra workspace (claude.ai, Claude Desktop or any other OAuth client) is always read-only.',
   ]) assert.ok(ABOUT_MARKDOWN.includes(p), p);
 });
 
@@ -71,7 +70,7 @@ test('about: every served copy passes the MCP wall (KTD2: the wall is named gene
       assert.equal(withheld([h.text, h.heading, h.source_uri, h.cite]), false, s.slug);
     }
     for (const t of [aboutMarkdown(w), mcpInstructions(w)]) assert.deepEqual(secretProblems(t), []);
-    assert.doesNotMatch(aboutMarkdown(w), /plankiva|plankiva/i);
+    assert.doesNotMatch(aboutMarkdown(w), /plankiva|plaankiva/i);
   }
   assert.equal(withheld([ABOUT_SUMMARY]), false, 'summary');
   assert.deepEqual(secretProblems(ABOUT_SUMMARY), []);
@@ -88,6 +87,8 @@ test('about F4: the read-connection copies never name the write tool; the write-
   for (const n of ALL_TOOL_NAMES) assert.ok(mcpInstructions(true).includes(n), n);
   assert.deepEqual(aboutSections(false).map((s) => s.slug), aboutSections(true).map((s) => s.slug));
   assert.ok(aboutMarkdown(false).includes('always read-only'));
+  // docs/plans/2026-11-22-oauth-workspace-chooser.md R15: only OAuth access to the Sovra workspace is always read-only.
+  assert.ok(!aboutMarkdown(false).includes('connectors that sign in with OAuth (claude.ai, Claude Desktop) are always read-only'));
 });
 
 test('about F5: a Zeusi decision is context, not permission, in every served copy (about text, its search entry, summary, instructions, both classes)', () => {
@@ -162,22 +163,21 @@ test('about (welcome, U3): the welcome is ONE constant with the brief\'s substan
   // Form B later is one binding: the rest of the welcome does not change.
   const formB = "Want me to fill your memory now? I'll show a preview first.";
   assert.equal(welcomeMarkdown(formB), expected.replace(FILL_MEMORY_COMING, formB));
-  assert.equal(hasNonRoleOperatorAddress(WELCOME_MARKDOWN), false, 'no non-role operator address');
-  assert.doesNotMatch(WELCOME_MARKDOWN, /\bTeam\b/i);
+  assert.doesNotMatch(WELCOME_MARKDOWN, /OwnerFullName|Sovra/i);
   assert.ok(aboutMarkdown(false, 'personal').startsWith(WELCOME_MARKDOWN), 'personal about opens with the welcome');
   assert.ok(personalAboutSections().some((s) => s.body === FILL_MEMORY_LINE));
 });
 
-test('about (welcome, U3): every personal copy passes the wall and the serve guard and holds no secret shape; the team copies unchanged', () => {
+test('about (welcome, U3): every personal copy passes the wall and the serve guard and holds no secret shape; Sovra copies unchanged', () => {
   const personal = [aboutMarkdown(false, 'personal'), WELCOME_MARKDOWN, WORKSPACE_UNAVAILABLE, ...personalAboutSections().flatMap((s) => [s.heading, s.body])];
   for (const t of personal) {
     assert.equal(withheld([t]), false, t.slice(0, 40));
     assert.equal(guardString(t, defaultServeCheck).text, t, `serve guard keeps: ${t.slice(0, 40)}`);
     assert.deepEqual(secretProblems(t), [], t.slice(0, 40));
-    assert.doesNotMatch(t, /log_decision|plankiva|plankiva/i);
+    assert.doesNotMatch(t, /log_decision|plankiva|plaankiva/i);
   }
   assert.ok(WORKSPACE_UNAVAILABLE.includes(MCP_URL));
-  assert.equal(aboutMarkdown(false), aboutMarkdown(false, 'team'));
+  assert.equal(aboutMarkdown(false), aboutMarkdown(false, 'work'));
   assert.ok(!aboutMarkdown(true).includes("Hello, I'm Zeusi") && !aboutMarkdown(false).includes("Hello, I'm Zeusi"));
   const slugs = personalAboutSections().map((s) => s.slug);
   assert.equal(new Set(slugs).size, slugs.length);

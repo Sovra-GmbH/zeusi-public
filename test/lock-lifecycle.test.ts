@@ -374,7 +374,7 @@ test('context_for_task: current locks in items; superseded / expired matches onl
 test('RLS: a superseding note the reader cannot see does not exist for it — the old lock stays current (startup, onboarding, context)', async () => {
   const e = await fresh();
   try {
-    // Move the superseding note to product (owner, test only); the team-only reader cannot read it.
+    // Move the superseding note to product (owner, test only); the work-only reader cannot read it.
     await e.db.query(`UPDATE zeusi.notes SET scope = 'product' WHERE vault_path = $1`, [NEW_PATH]);
     await e.db.exec(`CREATE ROLE ${WORK_SCOPE_ONLY} NOLOGIN;
       GRANT USAGE ON SCHEMA zeusi TO ${WORK_SCOPE_ONLY};

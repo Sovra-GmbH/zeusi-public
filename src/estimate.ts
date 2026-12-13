@@ -4,12 +4,12 @@
 // embedded string (title > heading path + chunk, the same string `embed` sends).
 //
 //   (a) base       the configured sources under the current seed wall (this branch = main).
-//   (b) clientcoExtra   the same run with any ClientCo-named hard rules lifted (seed hard rules
-//                  whose PATTERN names clientco) and a ClientCo/**/*.md source added, minus (a).
+//   (b) clientExtra   the same run with any CLIENT-named hard rules lifted (seed hard rules
+//                  whose PATTERN names client) and a CLIENT/**/*.md source added, minus (a).
 //                  Written before 0010; 0010 + 0011 are now on main and the seed wall
-//                  has no ClientCo-named hard rule, so (b) lifts nothing and adds nothing
-//                  when the config already has a ClientCo source. Every other rule (Plankiva /
-//                  Plankiva, agent-config-backup, the soft rules) applies as in (a).
+//                  has no CLIENT-named hard rule, so (b) lifts nothing and adds nothing
+//                  when the config already has a CLIENT source. Every other rule (Plankiva /
+//                  Plaankiva, agent-config-backup, the soft rules) applies as in (a).
 //
 // Output: counts, tokens and dollars only. No path, title or text.
 
@@ -40,22 +40,22 @@ const bucket = (notes: number, chunks: number, estTokens: number, worstTokens: n
   notes, chunks, estTokens, worstTokens, usd: usdForTokens(estTokens), usdWorst: usdForTokens(worstTokens),
 });
 
-/** Seed hard rules whose pattern names clientco (fresh-DB ids). */
-export function clientcoRuleIds(): number[] {
-  return seedRulesWithIds().filter((r) => r.hard && /clientco/i.test(r.pattern)).map((r) => r.id);
+/** Seed hard rules whose pattern names client (fresh-DB ids). */
+export function clientRuleIds(): number[] {
+  return seedRulesWithIds().filter((r) => r.hard && /client/i.test(r.pattern)).map((r) => r.id);
 }
 
-export function clientcoAdmittedWall(): Wall {
-  const lift = new Set(clientcoRuleIds());
+export function clientAdmittedWall(): Wall {
+  const lift = new Set(clientRuleIds());
   return compileWall(seedRulesWithIds().filter((r) => !lift.has(r.id)), []);
 }
 
-export function withClientcoSource(config: SourcesConfig): SourcesConfig {
+export function withClientSource(config: SourcesConfig): SourcesConfig {
   const v = config.sources.find((s) => s.kind === 'vault_note');
   if (!v) return config;
   return {
     ...config,
-    sources: [...config.sources, { name: 'vault-client-estimate', kind: 'vault_note', scope: 'work', root: v.root, include: ['ClientCo/**/*.md'], exclude: [] }],
+    sources: [...config.sources, { name: 'vault-client-estimate', kind: 'vault_note', scope: 'work', root: v.root, include: ['CLIENT/**/*.md'], exclude: [] }],
   };
 }
 
@@ -79,11 +79,11 @@ async function measure(config: SourcesConfig, home: string | undefined, wall: Wa
 
 export interface EstimateReport {
   base: Bucket & { quarantined: number };
-  clientcoExtra: Bucket;
+  clientExtra: Bucket;
   total: Bucket;
   totalWithSafety: { estTokens: number; usd: number };
   capUsd: number;
-  clientcoRuleIds: number[];
+  clientRuleIds: number[];
   steady: {
     notesPerDay: number;
     chunksPerNote: number;
@@ -97,8 +97,8 @@ export interface EstimateReport {
 
 export async function estimateReport(opts: { config: SourcesConfig; home?: string; fs?: VaultFs; notesPerDay?: number; queriesPerDay?: number }): Promise<EstimateReport> {
   const base = await measure(opts.config, opts.home, undefined, opts.fs);
-  const prof = await measure(withClientcoSource(opts.config), opts.home, clientcoAdmittedWall(), opts.fs);
-  const clientcoExtra = bucket(prof.notes - base.notes, prof.chunks - base.chunks, prof.estTokens - base.estTokens, prof.worstTokens - base.worstTokens);
+  const prof = await measure(withClientSource(opts.config), opts.home, clientAdmittedWall(), opts.fs);
+  const clientExtra = bucket(prof.notes - base.notes, prof.chunks - base.chunks, prof.estTokens - base.estTokens, prof.worstTokens - base.worstTokens);
   const total = bucket(prof.notes, prof.chunks, prof.estTokens, prof.worstTokens);
   const n = opts.notesPerDay ?? DEFAULT_NOTES_PER_DAY;
   const q = opts.queriesPerDay ?? DEFAULT_QUERIES_PER_DAY;
@@ -106,10 +106,10 @@ export async function estimateReport(opts: { config: SourcesConfig; home?: strin
   const tokensPerChunk = total.chunks ? total.estTokens / total.chunks : 0;
   const monthlyTokens = Math.ceil(n * 30 * chunksPerNote * tokensPerChunk);
   return {
-    base, clientcoExtra, total,
+    base, clientExtra, total,
     totalWithSafety: { estTokens: SAFETY_FACTOR * total.estTokens, usd: SAFETY_FACTOR * total.usd },
     capUsd: HARD_MONTHLY_CAP_USD,
-    clientcoRuleIds: clientcoRuleIds(),
+    clientRuleIds: clientRuleIds(),
     steady: {
       notesPerDay: n, chunksPerNote, tokensPerChunk, monthlyTokens, monthlyUsd: usdForTokens(monthlyTokens),
       queriesPerDay: q, queryMonthlyUsd: usdForTokens(q * 30 * QUERY_TOKENS_ASSUMED),
@@ -127,7 +127,7 @@ export function formatEstimate(r: EstimateReport): string {
     'embedding cost estimate (offline dry run: no database, no network; counts only) at $0.02 / 1M tokens',
     row('(a) current wall', r.base),
     `      (quarantined by the current wall in this dry run: ${r.base.quarantined})`,
-    row(`(b) upper bound, notes admitted once ClientCo-named hard rules [${r.clientcoRuleIds.join(', ')}] are lifted`, r.clientcoExtra),
+    row(`(b) upper bound, notes admitted once CLIENT-named hard rules [${r.clientRuleIds.join(', ')}] are lifted`, r.clientExtra),
     row('(a)+(b)', r.total),
     `  total with safety factor ${SAFETY_FACTOR}: ~${r.totalWithSafety.estTokens} tokens = ${usd(r.totalWithSafety.usd)} = ${((100 * r.totalWithSafety.usd) / r.capUsd).toFixed(4)}% of the $${r.capUsd.toFixed(2)} monthly cap`,
     `  steady state: +${s.notesPerDay} new/changed notes per day x ${s.chunksPerNote.toFixed(2)} chunks x ${s.tokensPerChunk.toFixed(1)} tokens x 30 days = ~${s.monthlyTokens} tokens = ${usd(s.monthlyUsd)} / month (upper bound: every chunk of a changed note re-embedded)`,

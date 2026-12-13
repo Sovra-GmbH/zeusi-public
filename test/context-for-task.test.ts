@@ -115,7 +115,7 @@ test('context AE3: a superseded decision is absent and its replacement present; 
   assert.ok(owner.some((x) => x.id === ids['personal']));
 });
 
-test('context scope: scope narrows candidates (product lock absent under scope team)', async () => {
+test('context scope: scope narrows candidates (product lock absent under scope work)', async () => {
   assert.ok((await ranked('promote Northbank to prod', 'product')).some((x) => x.id === ids['lock']));
   assert.ok(!(await ranked('promote Northbank to prod', 'work')).some((x) => x.id === ids['lock']));
 });

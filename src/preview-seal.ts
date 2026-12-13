@@ -13,10 +13,14 @@
 //   * the relative paths (which name the notes) live only in memory, beside the key.
 // readSealed() opens one file in memory (the preview's title / first line); unsealRun() writes the run
 // back into a fresh private directory only for the commit call, which removes it in `finally`.
+// Bulk import (docs/plans/2026-12-01-bulk-import-preview.md KTD7, KTD9): an upload keeps one sealed run
+// per part for up to 24 hours. relocateSealed() moves a sealed run out of the stale-run sweep of the
+// pipeline's runs root, and unsealInto() adds another part's files to the directory unsealRun() made, so
+// the commit rebuilds one run from every part of a scope.
 
 import { createCipheriv, createDecipheriv, randomBytes } from 'node:crypto';
-import { lstatSync, mkdirSync, readdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
-import { dirname, join, relative, sep } from 'node:path';
+import { lstatSync, mkdirSync, readdirSync, readFileSync, renameSync, rmSync, writeFileSync } from 'node:fs';
+import { basename, dirname, join, relative, sep } from 'node:path';
 import { gatedRunDir } from './run-dir.ts';
 
 const AAD_LABEL = 'zeusi-preview-v1';
@@ -25,8 +29,8 @@ const TAG = 16;
 export const SEALED_DIR = 'sealed';
 
 export interface SealedRun {
-  /** The run directory: it holds only `sealed/` once sealRun() returns. */
-  readonly dir: string;
+  /** The run directory: it holds only `sealed/` once sealRun() returns (relocateSealed() moves it). */
+  dir: string;
   /** Relative path (inside the original run) -> neutral sealed file name. In memory only. */
   readonly entries: ReadonlyMap<string, string>;
   /** The per-preview key; null once destroyed. */
@@ -129,6 +133,17 @@ export function readSealed(s: SealedRun, rel: string): Buffer | null {
   return open(liveKey(s), rel, readFileSync(join(s.dir, SEALED_DIR, name)));
 }
 
+/** Write every file of `s` below `workDir` (original relative paths; dirs 0700, files 0600, never over an existing entry). */
+function writeEntries(s: SealedRun, key: Buffer, workDir: string): void {
+  for (const [rel, name] of s.entries) {
+    const target = join(workDir, ...rel.split('/'));
+    if (relative(workDir, target).startsWith('..')) throw new SealError('sealed path escapes the run');
+    const plain = open(key, rel, readFileSync(join(s.dir, SEALED_DIR, name)));
+    mkdirSync(dirname(target), { recursive: true, mode: 0o700 });
+    writeFileSync(target, plain, { mode: 0o600, flag: 'wx' });
+  }
+}
+
 /**
  * Write the run back (original relative paths) into a fresh private directory under `parent`
  * (`run-*`, 0700; files 0600) for the duration of one commit. The caller removes it with cleanup(),
@@ -140,17 +155,37 @@ export function unsealRun(s: SealedRun, parent: string, accept: (dir: string) =>
   const workDir = gatedRunDir(parent, 'run-', accept, name);
   const cleanup = () => rmSync(workDir, { recursive: true, force: true });
   try {
-    for (const [rel, name] of s.entries) {
-      const target = join(workDir, ...rel.split('/'));
-      if (relative(workDir, target).startsWith('..')) throw new SealError('sealed path escapes the run');
-      mkdirSync(dirname(target), { recursive: true, mode: 0o700 });
-      writeFileSync(target, open(key, rel, readFileSync(join(s.dir, SEALED_DIR, name))), { mode: 0o600, flag: 'wx' });
-    }
+    writeEntries(s, key, workDir);
     return { workDir, cleanup };
   } catch (e) {
     cleanup();
     throw e;
   }
+}
+
+/**
+ * Add another sealed run's files to `workDir`, a directory unsealRun() made for this commit (bulk import
+ * KTD9: every part of one scope becomes one run). Never over an existing file (`wx`): two parts never
+ * hold the same path. On error the caller's cleanup() removes the whole directory.
+ */
+export function unsealInto(s: SealedRun, workDir: string): void {
+  const key = liveKey(s);
+  const st = lstatSync(workDir, { throwIfNoEntry: false });
+  if (!st || st.isSymbolicLink() || !st.isDirectory()) throw new SealError('the commit run directory is not a real directory');
+  writeEntries(s, key, workDir);
+}
+
+/**
+ * Move a sealed run's directory under `parent` (same filesystem; never over an existing entry). Bulk import
+ * KTD7: the pipeline removes `run-*` directories older than 6 hours under its runs root
+ * (src/import-run.ts sweepStaleRuns), so a part that waits up to 24 hours lives elsewhere.
+ */
+export function relocateSealed(s: SealedRun, parent: string): void {
+  liveKey(s);
+  const target = join(parent, basename(s.dir));
+  if (lstatSync(target, { throwIfNoEntry: false }) !== undefined) throw new SealError('a sealed run with that name is already there');
+  renameSync(s.dir, target);
+  s.dir = target;
 }
 
 /** Forget the key (zero-filled) and remove the sealed files. Idempotent. */

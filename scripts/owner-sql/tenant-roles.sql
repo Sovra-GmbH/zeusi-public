@@ -45,7 +45,7 @@ ALTER ROLE zeusi_tenant_rt    SET statement_timeout = '15s';
 ALTER ROLE zeusi_tenant_rt    SET idle_in_transaction_session_timeout = '30s';
 ALTER ROLE zeusi_tenant_rt    SET default_transaction_read_only = on;
 
--- Belt and braces: nothing on the zeusi schema, whatever PUBLIC or an earlier grant gave.
+-- Belt and braces: nothing on the Sovra schema, whatever PUBLIC or an earlier grant gave.
 REVOKE ALL ON SCHEMA zeusi FROM zeusi_tenant_admin, zeusi_tenant_rt;
 REVOKE ALL ON ALL TABLES IN SCHEMA zeusi FROM zeusi_tenant_admin, zeusi_tenant_rt;
 REVOKE ALL ON ALL SEQUENCES IN SCHEMA zeusi FROM zeusi_tenant_admin, zeusi_tenant_rt;

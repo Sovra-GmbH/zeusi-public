@@ -45,14 +45,14 @@ export interface AuthPrincipal {
   cls: TokenClass;
   /**
    * The ONE workspace this credential reads (docs/plans/2026-11-18-open-signup-workspaces-plan.md
-   * KTD7): `team` for every static bearer token and every the team / legacy OAuth grant, a personal
+   * KTD7): `work` for every static bearer token and every Sovra / legacy OAuth grant, a personal
    * workspace id for a personal grant. Comes from the server's own records, never from the request.
    */
   tenant: string;
   /**
    * Personal OAuth grants with scope zeusi.workspace_write only
    * (docs/plans/2026-11-18-workspace-write-import-plan.md KTD1): may write into `tenant`, nothing
-   * else. Never set for a static bearer token or a team grant. `cls` stays 'read'.
+   * else. Never set for a static bearer token or a Sovra grant. `cls` stays 'read'.
    */
   ownWrite?: true | undefined;
   /** The GitHub subject (`github:<id>`) of an OAuth grant: the write audit names it. Never a login or email. */
@@ -209,7 +209,7 @@ export class Authenticator {
   }
 }
 
-/** Static bearer tokens (the tokens file) are the team credentials, always. */
+/** Static bearer tokens (the tokens file) are Sovra credentials, always. */
 function principal(row: TokenRow): AuthPrincipal {
   return { tokenId: row.token_id, assistant: row.assistant, cls: row.class, tenant: WORK_TENANT };
 }

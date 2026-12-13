@@ -16,15 +16,16 @@ import { ACCESS_TTL_MS, REFRESH_TTL_MS } from '../src/mcp-oauth-store.ts';
 import { COOKIE_NAME, TXN_TTL_MS } from '../src/mcp-oauth.ts';
 import { wallSignal } from '../src/mcp-wall.ts';
 import { AUDIT_FIELDS } from '../src/signin-audit.ts';
-import { ENROLL_AUDIT_ACTIONS, ENROLL_AUDIT_FIELDS } from '../src/enroll-audit.ts';
+import { ENROLL_AUDIT_ACTIONS, ENROLL_AUDIT_FIELDS, UNLOCK_ATTACH, UNLOCK_FAIL_REASONS, UNLOCK_TRANSPORTS } from '../src/enroll-audit.ts';
+import { UNLOCK_REPORTS_PER_TXN } from '../src/mcp-oauth-views.ts';
 import { RECOVERY_LIMIT, RECOVERY_WINDOW_MS, RecoveryAttemptLimiter } from '../src/recovery-limit.ts';
 import { KEY_WRAP_KINDS } from '../src/tenants.ts';
 import { WS_AUDIT_ACTIONS, WS_AUDIT_FIELDS } from '../src/workspace-audit.ts';
-import { PREVIEW_TTL_MS } from '../src/workspace-write.ts';
+import { PREVIEW_TTL_MS, UPLOAD_DISK_FULL, UPLOAD_STORE_FULL, UPLOAD_TTL_MS } from '../src/workspace-write.ts';
 import {
   ADMIN_LOGIN_SENTENCE, ALLOWED_ENCRYPTION, OWNER_ENCRYPTION_LINE, overclaims, PRIVACY_KEY_DETAIL, SIGNED_IN_SENTENCE, siteOverclaims,
 } from './helpers/overclaim.ts';
-import { hasNonRoleOperatorAddress, ROLE_EMAIL } from './helpers/owner-terms.ts';
+import { OWNER_TERMS_RE, OWNER_TERM_SAMPLES, ROLE_EMAIL } from './helpers/owner-terms.ts';
 import { safeTmpDir } from './helpers/safe-tmp.ts';
 
 const ROOT = fileURLToPath(new URL('../', import.meta.url));
@@ -57,16 +58,25 @@ test('site pages: /privacy, /terms and /security are directory indexes; no verce
   for (const p of PAGES) assert.ok(!existsSync(join(SITE, `${p}.html`)), `no flat ${p}.html`);
 });
 
-test('site pages: every page ends with the footer: the operator line and the Privacy, Terms and Security links', () => {
+test('site pages: official MCP registry HTTP proof is at /.well-known/mcp-registry-auth', () => {
+  const f = join(SITE, '.well-known', 'mcp-registry-auth');
+  assert.ok(existsSync(f), 'site/.well-known/mcp-registry-auth exists');
+  const body = readFileSync(f, 'utf8');
+  assert.match(body, /^v=MCPv1; k=ed25519; p=[A-Za-z0-9+/]+=?\n?$/, 'MCPv1 ed25519 public proof only');
+  assert.doesNotMatch(body, /-----BEGIN|private/i, 'no private key material');
+});
+
+
+test('site pages: every page ends with the footer: the operator line and the Privacy, Terms, Security and Listed on Glama links', () => {
   for (const [f, h] of all()) {
     assert.equal(h.split('<footer').length - 1, 1, `${f}: one footer`);
     const m = /<\/main>\s*(<footer class="site-footer">[\s\S]*?<\/footer>)\s*<\/body>\s*<\/html>\s*$/.exec(h);
     assert.ok(m, `${f}: the footer comes right after </main> and is the last thing in <body>`);
     const footer = m![1]!;
     assert.ok(plain(footer).includes(OPERATOR), `${f}: operator line`);
-    assert.equal(plain(footer).trim(), `${OPERATOR} Privacy Terms Security`, `${f}: the footer says exactly the operator line and the links`);
+    assert.equal(plain(footer).trim(), `${OPERATOR} Privacy Terms Security Listed on Glama`, `${f}: the footer says exactly the operator line and the links`);
     const links = [...footer.matchAll(/<a href="([^"]+)"[^>]*>([^<]+)<\/a>/g)].map((x) => [x[1], x[2]]);
-    assert.deepEqual(links, [['/privacy', 'Privacy'], ['/terms', 'Terms'], ['/security', 'Security']], `${f}: links`);
+    assert.deepEqual(links, [['/privacy', 'Privacy'], ['/terms', 'Terms'], ['/security', 'Security'], ['https://glama.ai/mcp/connectors/dev.zeusi.mcp/zeusi', 'Listed on Glama']], `${f}: links`);
     assert.match(footer, /<nav aria-label="Legal">/, `${f}: a labelled nav`);
   }
   // The old city in the operator line is gone from the whole site (owner correction, 21 Nov 2026): the seat is
@@ -80,17 +90,19 @@ test('site pages: every page ends with the footer: the operator line and the Pri
 test('site pages: no person, login or email address, and nothing the wall would hold back, on any page', () => {
   for (const [f, h] of all()) {
     for (const body of [h, plain(h)]) {
-      assert.equal(hasNonRoleOperatorAddress(body), false, `${f}: non-role operator address`);
+      assert.doesNotMatch(body, OWNER_TERMS_RE, `${f}: owner name or address`);
       // The only address allowed is the role address on the live sovra.ch; any other address is red.
       for (const m of body.matchAll(/[A-Za-z0-9._%+-]+@[A-Za-z0-9-]+(?:\.[A-Za-z0-9-]+)*\.[A-Za-z]{2,}/g)) assert.equal(m[0], ROLE_EMAIL, `${f}: only ${ROLE_EMAIL}`);
     }
     assert.equal(wallSignal([plain(h)]), false, `${f}: the wall`);
   }
-  // The operator domain: exactly the role address passes; any other local part (an invented security@,
-  // a longer local part ending in hello) is still caught. Ordinary words are not denied.
-  assert.equal(hasNonRoleOperatorAddress('hello world zeusi postgres assistant'), false, 'ordinary words are not denied');
-  for (const ok of [ROLE_EMAIL, `write to ${ROLE_EMAIL}.`, `<a href="mailto:${ROLE_EMAIL}">${ROLE_EMAIL}</a>`]) assert.equal(hasNonRoleOperatorAddress(ok), false, ok);
-  for (const bad of ['security@sovra.ch', 'privacy@sovra.ch', 'x.hello@sovra.ch', 'hello2@sovra.ch', 'write to info@sovra.ch.']) assert.equal(hasNonRoleOperatorAddress(bad), true, bad);
+  // The name check is not vacuous: every fragment-built term is caught, in any case.
+  assert.equal(OWNER_TERM_SAMPLES.length, 4, 'name, surname and two personal mail domains');
+  for (const t of OWNER_TERM_SAMPLES) for (const v of [t, t.toLowerCase(), t.toUpperCase()]) assert.match(`by ${v}.`, OWNER_TERMS_RE, 'owner term sample');
+  // The team domain: exactly the role address passes; any other local part (an invented security@, a personal
+  // name, a longer local part ending in hello) is still caught.
+  for (const ok of [ROLE_EMAIL, `write to ${ROLE_EMAIL}.`, `<a href="mailto:${ROLE_EMAIL}">${ROLE_EMAIL}</a>`]) assert.doesNotMatch(ok, OWNER_TERMS_RE, ok);
+  for (const bad of ['security@sovra.ch', 'privacy@sovra.ch', 'x.hello@sovra.ch', 'hello2@sovra.ch', 'write to info@sovra.ch.']) assert.match(bad, OWNER_TERMS_RE, bad);
   // The role address is shown where it belongs: contact on Privacy and Terms, deletion and rights on Privacy, reports on Security.
   for (const p of PAGES) assert.ok(read(p).includes(`<a href="mailto:${ROLE_EMAIL}">${ROLE_EMAIL}</a>`), `${p}: ${ROLE_EMAIL}`);
   // The wall check really runs (a mutant that stubs it out must be seen): the seed rules hold back a connection string.
@@ -110,20 +122,26 @@ test('site pages: the owner encryption line, word for word, on the landing and S
     // The encryption-proof marker is gone from every page (the owner approved the line, 21 Nov 2026 06:50).
     assert.ok(!h.includes('TODO(encryption-proof)') && !/encryption-proof/i.test(h), `${f}: no encryption-proof marker`);
   }
-  // The owner line: exactly once on index and Security, plain text, never on Privacy or Terms.
-  const where: Record<string, number> = { 'index.html': 1, 'security/index.html': 1, 'privacy/index.html': 0, 'terms/index.html': 0 };
+  // The owner line: twice in the landing's visible text (hero lede, then the isolation note), and three more times
+  // in that page's share descriptions (meta, og:description, twitter:description). Once on Security, never on Privacy or Terms.
+  // The signed-in caveat still sits only with the isolation note (once on the landing and Security, never on Privacy or Terms).
+  const ownerLine: Record<string, number> = { 'index.html': 2, 'security/index.html': 1, 'privacy/index.html': 0, 'terms/index.html': 0 };
+  const ownerLineBytes: Record<string, number> = { 'index.html': 5, 'security/index.html': 1, 'privacy/index.html': 0, 'terms/index.html': 0 };
+  const signedIn: Record<string, number> = { 'index.html': 1, 'security/index.html': 1, 'privacy/index.html': 0, 'terms/index.html': 0 };
   for (const [f, h] of all()) {
-    assert.equal(plain(h).split(OWNER_ENCRYPTION_LINE).length - 1, where[f], `${f}: the owner line count`);
-    assert.equal(h.split(OWNER_ENCRYPTION_LINE).length - 1, where[f], `${f}: the owner line in the bytes, unbroken by markup`);
+    assert.equal(plain(h).split(OWNER_ENCRYPTION_LINE).length - 1, ownerLine[f], `${f}: the owner line count`);
+    assert.equal(h.split(OWNER_ENCRYPTION_LINE).length - 1, ownerLineBytes[f], `${f}: the owner line in the bytes, unbroken by markup`);
   }
   assert.ok(read('security').includes(`<p>${OWNER_ENCRYPTION_LINE}</p>`), 'security: the line is its own plain paragraph');
-  // No the team or team-workspace mention in or next to the line (owner decision): the block holding it and the blocks
+  // No Sovra or team-workspace mention in or next to the line (owner decision): the block holding it and the blocks
   // right before and after it name neither.
   for (const f of ['index.html', 'security/index.html']) {
     const b = blocks(readFileSync(join(SITE, f), 'utf8'));
-    const i = b.findIndex((x) => x.includes(OWNER_ENCRYPTION_LINE));
-    assert.ok(i >= 0, `${f}: the line is in a block`);
-    for (const x of b.slice(Math.max(0, i - 1), i + 2)) assert.doesNotMatch(x, /team|team|operator/i, `${f}: no the team or team workspace next to the line: ${x}`);
+    const idxs = b.map((x, i) => (x.includes(OWNER_ENCRYPTION_LINE) ? i : -1)).filter((i) => i >= 0);
+    assert.equal(idxs.length, ownerLine[f], `${f}: the line is in a block for each occurrence`);
+    for (const i of idxs) {
+      for (const x of b.slice(Math.max(0, i - 1), i + 2)) assert.doesNotMatch(x, /sovra|team|operator/i, `${f}: no Sovra or team workspace next to the line: ${x}`);
+    }
   }
   // Security: the section, word for word, in this order.
   const sec = plain(read('security'));
@@ -131,14 +149,14 @@ test('site pages: the owner encryption line, word for word, on the landing and S
   // Privacy: the owner's factual key detail, word for word, then what the admin login can see, then the negative sentence.
   const pri = plain(read('privacy'));
   assert.ok(pri.includes(`Who can read your workspace Your workspace is kept apart from other users: another user’s Zeusi sign-in cannot read it. ${PRIVACY_KEY_DETAIL.join(' ')} ${ADMIN_LOGIN_SENTENCE} ${ALLOWED_ENCRYPTION[0]} More on this`), 'privacy: the section');
-  assert.doesNotMatch(blocks(read('privacy')).find((x) => x.startsWith(PRIVACY_KEY_DETAIL[0]))!, /team|team|operator/i, 'privacy: the key detail names no the team or team workspace');
+  assert.doesNotMatch(blocks(read('privacy')).find((x) => x.startsWith(PRIVACY_KEY_DETAIL[0]))!, /sovra|team|operator/i, 'privacy: the key detail names no Sovra or team workspace');
   // Every encryption-adjacent sentence: each pinned one appears exactly where it belongs, and nowhere else.
   for (const [f, h] of all()) {
     const t = plain(h);
     const n = (x: string) => t.split(x).length - 1;
     assert.equal(n(ALLOWED_ENCRYPTION[0]!), f === 'terms/index.html' ? 0 : 1, `${f}: the negative sentence`);
     assert.equal(n(ADMIN_LOGIN_SENTENCE), f === 'terms/index.html' ? 0 : 1, `${f}: the admin-login sentence`);
-    assert.equal(n(SIGNED_IN_SENTENCE), where[f], `${f}: the signed-in caveat sits with the owner line`);
+    assert.equal(n(SIGNED_IN_SENTENCE), signedIn[f], `${f}: the signed-in caveat sits with the isolation note`);
     assert.equal(t.split(/decrypt/i).length - 1, f === 'terms/index.html' ? 0 : 1, `${f}: decrypt once, in the pinned sentence`);
     assert.doesNotMatch(t, /can read workspaces|admin database login can read/i, `${f}: the old admin-login sentence is gone`);
     assert.match(t, f === 'terms/index.html' ? /./ : /another user’s Zeusi sign-in cannot read it|Another user’s Zeusi sign-in cannot read it/, `${f}: isolation`);
@@ -171,34 +189,21 @@ test('site pages: no pricing, plan or business-model words on any page', () => {
   for (const [f, h] of all()) assert.doesNotMatch(plain(h), PRICING, f);
 });
 
-test('site pages: no draft line on any page (owner, 21 Nov 2026 07:44); every unknown is a visible [TODO: …]', () => {
+test('site pages: no draft line on any page (owner, 21 Nov 2026 07:44); no leftover [TODO] or [Open question] markers', () => {
   // The owner removed the visible "Draft — under review" box from Privacy and Terms; it must not come back on any page.
-  // The [TODO: …] and [Open question: …] markers below stay: they are the honest unknowns.
   for (const [f, h] of all()) {
     assert.doesNotMatch(h, /class="[^"]*\bdraft\b/, `${f}: no draft box`);
     assert.doesNotMatch(plain(h), /\bDraft\s*[—–-]\s*under review\b|\bunder review\b|This text is not final/i, `${f}: no draft line`);
   }
   for (const p of ['privacy', 'terms'] as const) assert.match(read(p), /<main class="connect legal" id="[a-z]+">\s*<h1>/, `${p}: the page opens with its heading`);
-  // Fix r2: the owner filled the legal defaults (21 Nov 2026). What is left is exactly the genuinely unknown.
-  const NEED: Record<(typeof PAGES)[number], string[]> = {
-    privacy: [
-      'legal review: data processing agreements with each provider, and the legal basis for transfers outside Switzerland and the EU',
-      'retention periods for workspaces, sign-in records, write records, logs and feedback',
-      'how long Fly.io keeps snapshots of the Zeusi server’s disk',
-      'when these snapshots and branches are removed',
-    ],
-    terms: [],
-    security: [],
-  };
+  // The earlier open questions were answered with current facts on 3 December 2026. No placeholder markers remain.
   for (const p of PAGES) {
     const h = read(p);
-    const todos = [...plain(h).matchAll(/\[TODO: ([^\]]+)\]/g)].map((m) => m[1]!);
-    assert.deepEqual(todos, NEED[p], `${p}: the open TODOs`);
-    // Every placeholder is visible and styled: inside <span class="todo">, never in a comment or an attribute.
-    assert.equal(h.split('[TODO:').length - 1, h.split('<span class="todo">[TODO:').length - 1, `${p}: every [TODO: is a visible span`);
+    assert.doesNotMatch(plain(h), /\[TODO:|\[Open question:/, `${p}: no leftover TODO or open-question marker`);
+    assert.doesNotMatch(h, /class="todo"/, `${p}: no leftover todo span`);
   }
-  // The EU-representative question stays a visible, flagged open question: nobody is appointed or named.
-  assert.ok(read('privacy').includes('<p><span class="todo">[Open question: is an EU representative under GDPR art. 27 needed?]</span></p>'), 'privacy: art. 27 open question');
+  // Nobody is appointed or named as an EU representative.
+  assert.ok(read('privacy').includes('Sovra GmbH has no EU representative under GDPR article 27. Write to <a href="mailto:hello@sovra.ch">hello@sovra.ch</a>, or to the address in the imprint.'), 'privacy: art. 27 not appointed');
   for (const p of PAGES) assert.doesNotMatch(plain(read(p)), /\bEU representative is\b|\bour EU representative\b|\brepresentative in the EU is\b/i, `${p}: no representative appointed`);
 });
 
@@ -208,10 +213,13 @@ test('site pages: static only (no script, no inline style), the landing styleshe
     assert.doesNotMatch(h, /<script\b/i, `${p}: no script`);
     assert.doesNotMatch(h, /\sstyle="|<style\b|\bon[a-z]+="/i, `${p}: no inline style or handler`);
     assert.match(h, /<link rel="stylesheet" href="\.\.\/styles\.css">/, `${p}: styles.css`);
-    assert.match(h, /<link rel="icon" href="\.\.\/favicon\.svg" type="image\/svg\+xml">/, `${p}: favicon`);
+    assert.match(h, /<link rel="icon" href="\.\.\/favicon\.svg" type="image\/svg\+xml">/, `${p}: favicon svg`);
+    assert.match(h, /<link rel="icon" href="\.\.\/logo-512\.png" type="image\/png" sizes="512x512">/, `${p}: favicon png`);
+    assert.match(h, /<link rel="apple-touch-icon" href="\.\.\/logo-512\.png">/, `${p}: apple-touch icon`);
     assert.match(h, /<a class="brand" href="\/" aria-label="zeusi home">/, `${p}: home link`);
     for (const m of h.matchAll(/(?:href|src)="([^"]+)"/g)) {
       if (m[1] === `mailto:${ROLE_EMAIL}`) continue; // the one role address, and no other mailto
+      if (m[1] === 'https://glama.ai/mcp/connectors/dev.zeusi.mcp/zeusi') continue; // footer listing backlink
       assert.match(m[1]!, /^(?:\/(?!\/)|\.\.\/)/, `${p}: ${m[1]} is same-origin`);
     }
   }
@@ -226,6 +234,13 @@ test('site pages: the facts on the pages match the code they quote', () => {
   // Lifetimes (src/mcp-oauth.ts, src/mcp-oauth-store.ts, src/workspace-write.ts).
   assert.equal(TXN_TTL_MS, 10 * 60_000);
   assert.equal(PREVIEW_TTL_MS, 30 * 60_000);
+  assert.equal(UPLOAD_TTL_MS, 24 * 3_600_000);
+  for (const t of [
+    'kept on the Zeusi server for up to 24 hours until the preview is made, and that preview for up to 24 hours',
+    'notes sent in parts and their preview after 48 hours at most: up to 24 hours before the preview and up to 24 hours after it',
+  ]) {
+    assert.ok(privacy.includes(t), t);
+  }
   assert.equal(ACCESS_TTL_MS, 60 * 60_000);
   assert.equal(REFRESH_TTL_MS, 30 * 86_400_000);
   for (const t of ['sign-in cookie after 10 minutes', 'a preview after 30 minutes', 'an access token after 1 hour', 'a refresh token after 30 days', 'sets one cookie for 10 minutes', 'keeps it for up to 30 minutes']) {
@@ -250,31 +265,34 @@ test('site pages: the facts on the pages match the code they quote', () => {
   assert.ok(security.includes(`one log line per request: ${REQ}`), 'security: request log');
   // Sign-in record: every field is described (src/signin-audit.ts AUDIT_FIELDS, pinned above).
   const SIGNIN = 'the time, a request id, your GitHub user id, your GitHub login, your workspace id, the kind of sign-in and the result.';
-  assert.ok(privacy.includes(`One record per sign-in: ${SIGNIN} No email address and no IP address.`), 'privacy: sign-in record');
-  assert.ok(security.includes(`Each sign-in writes one record: ${SIGNIN} It holds no email address and no IP address.`), 'security: sign-in record');
+  assert.ok(privacy.includes(`One record for each step of a sign-in (your GitHub sign-in or workspace pick, and your assistant's exchange of the one-time code), holding at most: ${SIGNIN} No email address and no IP address. A refused step that names no account goes to the server log only.`), 'privacy: sign-in record (one per step: src/signin-audit.ts)');
+  assert.ok(!privacy.includes('One record per sign-in') && !security.includes('Each sign-in writes one record'), 'no one-record-per-sign-in claim (a sign-in writes a line per step)');
+  assert.ok(security.includes(`Each step of a sign-in (your GitHub sign-in or workspace pick, and your assistant's exchange of the one-time code) writes one record, holding at most: ${SIGNIN} It holds no email address and no IP address. A refused step that names no account goes to the server log only.`), 'security: sign-in record');
   // Write record (src/workspace-audit.ts; docs/hosting.md "Audit"): its fields, kept on the Fly volume next to
   // the sign-in records, and NOT removed by the operator's workspace delete (which appends its own line to it).
   assert.deepEqual([...WS_AUDIT_FIELDS], ['ts', 'request_id', 'github_subject', 'tenant_id', 'grant_hash', 'action', 'outcome', 'counts']);
-  assert.deepEqual([...WS_AUDIT_ACTIONS], ['import_preview', 'import_commit', 'sync', 'workspace_delete']);
+  assert.deepEqual([...WS_AUDIT_ACTIONS], ['import_preview', 'import_commit', 'sync', 'workspace_delete', 'import_upload', 'vault_upsert']);
   assert.ok(!WS_AUDIT_FIELDS.some((f) => /text|title|path|preview|email|ip|login/i.test(f)), 'write record fields');
   const mcp = readFileSync(join(ROOT, 'src', 'mcp.ts'), 'utf8');
   assert.match(mcp, /const ledgers = join\(a\.dataDir!, '\.zeusi'\);/, 'ledgers on the data volume');
   for (const l of ['signin-audit.jsonl', 'workspace-write-audit.jsonl', 'search-feedback.jsonl']) assert.ok(mcp.includes(`join(ledgers, '${l}')`), l);
   const WRITE = 'the time, a request id, your GitHub user id, your workspace id, a short hash of your access, what was done, the result and counts.';
-  assert.ok(privacy.includes(`Write records. One line per import preview, import and sync: ${WRITE} Never the text, a title or a file path.`), 'privacy: write record');
-  assert.ok(security.includes(`Each import preview, import and sync writes one record: ${WRITE} It never holds the text, a title or a file path.`), 'security: write record');
+  assert.ok(privacy.includes(`Write records. One line per upload of notes, import preview, import, sync and vault upsert: ${WRITE} Never the text, a title or a file path.`), 'privacy: write record');
+  assert.ok(security.includes(`Each upload of notes, import preview, import, sync and vault upsert writes one record: ${WRITE} It never holds the text, a title or a file path.`), 'security: write record');
   assert.ok(security.includes('the sign-in, write and key-setup records described below'), 'security: operator sees the write records');
   // Where things are kept, and what a delete leaves behind.
-  assert.ok(privacy.includes('Fly.io : runs the Zeusi server in Frankfurt, Germany. Your assistant’s access, the sign-in records, the write records, the feedback lines, previews (for up to 30 minutes) and the server’s logs are kept there. When someone sets up or uses a workspace key, the key-setup records, the recovery-attempt counter and the wrapped keys beside your assistant’s access are kept there too.'), 'privacy: Fly line');
+  assert.ok(privacy.includes('Fly.io : runs the Zeusi server in Frankfurt, Germany. Your assistant’s access, the sign-in records, the write records, the feedback lines, previews (for up to 30 minutes), notes sent in parts and their preview (up to 24 hours before the preview and up to 24 hours after it, 48 hours at most) and the server’s logs are kept there. When someone sets up or uses a workspace key, the key-setup records, the recovery-attempt counter and the wrapped keys beside your assistant’s access are kept there too.'), 'privacy: Fly line');
   assert.ok(privacy.includes('Some things can remain after that: the sign-in records, the write records, the key-setup records, the recovery-attempt counter (until its times are older than one hour and the next attempt is counted), the server’s logs, the feedback file (unless it is removed by hand), the database’s restore points (for 6 hours) and any snapshots of the Zeusi server’s disk.'), 'privacy: what can remain');
   assert.ok(privacy.includes('the preview’s filtered text is kept on the Zeusi server for that time.'), 'privacy: preview kept on the server');
+  // Review r1 P2-3 of #69: a session that ends drops its open previews and uploads (src/workspace-write.ts endSession, wired in src/mcp.ts sessionEndHook).
+  assert.ok(privacy.includes('When an assistant’s access ends (it is revoked, or this tool removes it), the Zeusi server then drops that access’s open previews and notes sent in parts, with their filtered text.'), 'privacy: dropped when the access ends');
   assert.ok(privacy.includes('each sync batch is kept on the Zeusi server only while it runs.'), 'privacy: sync staging');
   assert.ok(privacy.includes('Your assistant’s access. For each assistant you connect: your GitHub user id and login, your workspace id, the name the assistant app gave itself, and hashes of its tokens.'), 'privacy: grant file');
   assert.ok(privacy.includes('with a list that links your GitHub user id to your workspace and, once a workspace key is set up, the wrapped key rows.'), 'privacy: workspace catalog');
   // Email: read once for the team check, never stored (verifiedEmails is used only in src/mcp-oauth-github.ts).
   assert.ok(privacy.includes('It reads your verified email addresses once, to check whether you belong to the operator’s team, and does not store them.'), 'privacy: email not stored');
   // Retention: none set yet (no purge job).
-  assert.ok(privacy.includes('No fixed retention period is set yet. Zeusi has no job that deletes workspaces or records on a schedule.'), 'privacy: retention');
+  assert.ok(privacy.includes('Workspaces, sign-in records, write records, logs and feedback are kept until you ask Sovra GmbH to delete them, or until Sovra GmbH deletes them when ending an account. Zeusi has no job that deletes workspaces or records on a schedule.'), 'privacy: retention');
   // Team members reach the team workspace, everyone else a personal one (src/mcp-oauth-github.ts).
   assert.ok(security.includes('Each GitHub account outside the operator’s team gets its own workspace.'), 'security: own workspace');
   assert.ok(!security.includes('Each GitHub account gets its own workspace.'), 'security: not every account');
@@ -308,8 +326,9 @@ test('site pages (fix r2): the imprint, the owner-chosen legal defaults (21 Nov 
     assert.doesNotMatch(t, /\b\d+ hours? of (?:a|the) breach|\bwithin \d+ (?:hours|days) of (?:a|the|learning)/i, `${p}: no breach deadline promised`);
   }
   // Changes and the date.
-  for (const [p, t] of [['privacy', privacy], ['terms', terms]] as const) {
-    assert.ok(t.includes('Sovra GmbH announces changes on this page. Last updated: 21 November 2026.'), `${p}: changes`);
+  // The privacy page changed on 3 December 2026 (open questions answered with current facts); the terms did not.
+  for (const [p, t, day] of [['privacy', privacy, '3 December 2026'], ['terms', terms, '21 November 2026']] as const) {
+    assert.ok(t.includes(`Sovra GmbH announces changes on this page. Last updated: ${day}.`), `${p}: changes`);
   }
   // Terms: content, acceptable use and suspension, as-is, liability (CO art. 100), law and venue.
   for (const t of [
@@ -325,7 +344,9 @@ test('site pages (fix r2): the imprint, the owner-chosen legal defaults (21 Nov 
   assert.ok(privacy.includes('the feedback file (unless it is removed by hand), the database’s restore points (for 6 hours) and'), 'privacy: restore points remain for 6 hours');
   // The delete runbook takes a snapshot or branch first (src/workspace-delete.ts refuses --apply without --i-took-a-snapshot).
   assert.match(readFileSync(join(ROOT, 'src', 'workspace-delete.ts'), 'utf8'), /--apply needs --i-took-a-snapshot/, 'delete needs a snapshot');
-  assert.ok(privacy.includes('The operator’s delete steps take a snapshot or branch of the database first. It holds a copy of the workspace until it is removed.'), 'privacy: pre-delete snapshot');
+  assert.ok(privacy.includes('The operator’s delete steps take a snapshot or branch of the database first. It holds a copy of the workspace until it is removed. The operator then removes that copy once the deletion is complete.'), 'privacy: pre-delete snapshot');
+  assert.ok(privacy.includes('Fly.io takes daily snapshots of that disk and keeps them for 5 days (Fly’s default period; the volume does not set a different one).'), 'privacy: Fly snapshot retention');
+  assert.ok(privacy.includes('Sovra GmbH has not published the contracts with each provider on this page. Questions about those contracts, or about transfers outside Switzerland and the EU, can be sent to hello@sovra.ch .'), 'privacy: contracts not published');
   // Neon: the region the repo proves, and no cloud-region id (owner decision).
   for (const t of [privacy, security]) assert.doesNotMatch(t, /eu-central-1|\bAWS\b/i, 'no cloud region id');
   // No DPA is claimed as signed.
@@ -367,7 +388,7 @@ test('site pages (fix r2, review r2 F6–F8): the remaining privacy and security
     'A cookie is a small text file that your browser stores for a website.',
     'This website ( zeusi.ai ) sets no cookies and has no analytics or trackers.',
     'The sign-in page on mcp.zeusi.dev sets one cookie for 10 minutes, only to finish your sign-in.',
-    'Some things expire by design: the sign-in cookie after 10 minutes, a preview after 30 minutes, an access token after 1 hour and a refresh token after 30 days.',
+    'Some things expire by design: the sign-in cookie after 10 minutes, a preview after 30 minutes (notes sent in parts and their preview after 48 hours at most: up to 24 hours before the preview and up to 24 hours after it), an access token after 1 hour and a refresh token after 30 days.',
   ], 'privacy: the cookie sentences');
   // The code behind them: the only fly.toml service is HTTPS 443 (no port 80 handler).
   const fly = readFileSync(join(ROOT, 'fly.toml'), 'utf8');
@@ -398,9 +419,10 @@ test('site pages: README lists the pages, the routing and the footer', () => {
   for (const p of PAGES) assert.ok(r.includes(`\`${p}/index.html\``), p);
   assert.match(r, /no `vercel\.json`/);
   assert.match(r, /footer/i);
-  // Review r3 F10: the README names the remaining unknowns, not the ones the owner has since filled.
+  // The earlier open questions were answered on 3 December 2026; the README must not still call them remaining unknowns.
   assert.doesNotMatch(r, /every unknown \(contact address/, 'README: no stale unknowns list');
-  assert.ok(r.includes('The remaining unknowns (data processing agreements and transfers, retention periods, how long Fly.io keeps disk snapshots, removal of pre-delete snapshots, and the EU-representative question)'), 'README: remaining unknowns');
+  assert.doesNotMatch(r, /The remaining unknowns \(data processing agreements/, 'README: no leftover remaining-unknowns list');
+  assert.ok(r.includes('The earlier open questions (an EU representative, contracts and transfers, retention, Fly.io disk snapshots, and pre-delete database copies) are answered with the current facts on the Privacy page (3 December 2026).'), 'README: open questions answered');
 });
 
 test('site pages (review r3 F9): the last unpinned sentences, word for word; the provider list is exactly these five', () => {
@@ -411,7 +433,7 @@ test('site pages (review r3 F9): the last unpinned sentences, word for word; the
   // S2, S3: what Zeusi does not control, and that removing the connector keeps the workspace.
   assert.ok(privacy.includes('Zeusi does not control what happens to it there.'), 'privacy: assistant company');
   assert.ok(privacy.includes('You can stop using Zeusi at any time by removing the connector from your assistant. That does not delete your workspace.'), 'privacy: stop');
-  // S4: the team workspace is separate (src/tenants.ts: `team` vs `zt_*` schemas).
+  // S4: the team workspace is separate (src/tenants.ts: `work` vs `zt_*` schemas).
   assert.ok(security.includes('The operator’s own team workspace is separate from user workspaces.'), 'security: team workspace separate');
   // S6: HSTS on both hosts (live headers, PR body row 5).
   assert.ok(security.includes('Both zeusi.ai and mcp.zeusi.dev tell browsers to use HTTPS only (HSTS).'), 'security: HSTS on both');
@@ -465,7 +487,7 @@ test('site pages (LEXR reuse): the counsel v0.1 structure on Privacy, only with 
     // Changes and contact (LEXR §Changes, §Contact us).
     'Sovra GmbH may update this policy. A change takes effect when it is posted on this page.',
     `Questions about this policy: write to ${ROLE_EMAIL} , or to Sovra GmbH, Sinserstrasse 65, 6330 Cham, Switzerland.`,
-    // Review r3 F11: the Fly volume has snapshots (docs/hosting.md:143); their retention is unknown (visible TODO).
+    // Review r3 F11: the Fly volume has snapshots (docs/hosting.md:143); retention is Fly's 5-day default.
     'and any snapshots of the Zeusi server’s disk.',
   ]) assert.ok(privacy.includes(t), `privacy: ${t}`);
   // The lists are closed: an added source, purpose or recipient needs a code source and a change here.
@@ -495,23 +517,30 @@ test('site pages (LEXR reuse): the counsel v0.1 structure on Privacy, only with 
   // Zeusi gives no consent-based purpose, so the page must not invent one (no consent banner exists).
   assert.doesNotMatch(privacy, /\bconsent\b/i, 'privacy: no consent basis');
   // Template-only categories, roles and placeholders from the counsel draft never reach a Zeusi page.
-  const DROPPED = /biometric|genetic|\bhealth\b|sexual|\btrading\b|\bbroker|credit card|credit scor|bank account|\bnewsletter|\bsurvey|social (?:media|network)|geolocation|\blocation data\b|\bshipping\b|\bsensors?\b|profiling|automated decision|advertis|marketing|contact form|Data Protection Officer|\bDPO\b|Swiss representative|art(?:icle|\.) 14 FADP|\bappointed\b|\[ADD MORE|XXXX|\bprocessor\b|\bas (?:a )?processor\b/i;
+  const DROPPED = /biometric|genetic|\bhealth\b|sexual|\bMT5\b|\btrading\b|\bbroker|credit card|credit scor|bank account|\bnewsletter|\bsurvey|social (?:media|network)|geolocation|\blocation data\b|\bshipping\b|\bsensors?\b|profiling|automated decision|advertis|marketing|contact form|Data Protection Officer|\bDPO\b|Swiss representative|art(?:icle|\.) 14 FADP|\bappointed\b|\[ADD MORE|XXXX|\bprocessor\b|\bas (?:a )?processor\b/i;
   for (const p of PAGES) assert.doesNotMatch(plain(read(p)), DROPPED, `${p}: no template-only category`);
-  for (const bad of ['biometric data', 'bank account details', 'credit card information', 'our newsletter', 'our Data Protection Officer', 'We have appointed an EU representative', 'Swiss representative', '[ADD MORE AS APPLICABLE]', 'XXXX', 'profiling activities']) {
+  for (const bad of ['biometric data', 'MT5 login IDs', 'credit card information', 'our newsletter', 'our Data Protection Officer', 'We have appointed an EU representative', 'Swiss representative', '[ADD MORE AS APPLICABLE]', 'XXXX', 'profiling activities']) {
     assert.match(bad, DROPPED, `ban reaches: ${bad}`);
   }
 });
 
-// When ZEUSI_WORKSPACE_ENCRYPTION is on, workspace-key records exist in the hosted code paths
-// (src/mcp.ts tenantSignupSetup). They are created only when someone sets up or uses a workspace key.
-// The pages list them by the code's own fields and say nothing about what they protect.
+// Live config, encryption lane read 21 Nov 2026: ZEUSI_WORKSPACE_ENCRYPTION is on for the hosted server (Fly release
+// v32), so the workspace-key records exist in code paths that run in production (src/mcp.ts:474-485). They are created
+// only when someone sets up or uses a workspace key. The pages list them by the code's own fields and say nothing about
+// what they protect.
 test('site pages (flag-on records): the workspace-key records, word for word, match the code that writes them', () => {
   const h = read('privacy');
   const privacy = plain(h);
   const security = plain(read('security'));
   // Key-setup records: src/enroll-audit.ts, the file beside the other ledgers (src/mcp.ts).
-  assert.deepEqual([...ENROLL_AUDIT_FIELDS], ['ts', 'request_id', 'tenant_id', 'action', 'outcome', 'count']);
+  assert.deepEqual([...ENROLL_AUDIT_FIELDS], ['ts', 'request_id', 'tenant_id', 'action', 'outcome', 'count', 'reason', 'attach', 'transport']);
   assert.deepEqual([...ENROLL_AUDIT_ACTIONS], ['enroll', 'unlock_passkey', 'unlock_recovery']);
+  // The passkey-failure fields (docs/plans/2026-12-04-unlock-failure-diagnostics.md): the lists the pages name.
+  assert.equal(UNLOCK_FAIL_REASONS.length, 9, 'nine fixed names');
+  assert.ok(UNLOCK_FAIL_REASONS.includes('not_allowed') && UNLOCK_FAIL_REASONS.includes('prf_missing'));
+  assert.deepEqual([...UNLOCK_ATTACH], ['platform', 'cross-platform', 'unknown']);
+  assert.deepEqual([...UNLOCK_TRANSPORTS], ['internal', 'hybrid', 'usb', 'nfc', 'ble', 'unknown']);
+  assert.equal(UNLOCK_REPORTS_PER_TXN, 3, 'at most three per sign-in');
   assert.ok(!ENROLL_AUDIT_FIELDS.some((f) => /ip|addr|code|key|dek|prf|cred|token|login|github|text/i.test(f)), 'key-setup fields: counts only');
   const mcp = readFileSync(join(ROOT, 'src', 'mcp.ts'), 'utf8');
   assert.ok(mcp.includes(`enrollAuditSink({ file: join(ledgers, 'enroll-audit.jsonl') })`), 'enroll-audit.jsonl on the volume');
@@ -567,13 +596,13 @@ test('site pages (flag-on records): the workspace-key records, word for word, ma
   // The page, word for word.
   for (const t of [
     'The records below are created only when someone sets up or uses a workspace key on the sign-in page:',
-    'Key-setup records. One line per key setup or unlock: the time ( ts ), a request id ( request_id ), your workspace id ( tenant_id ), what was done ( action : enroll , unlock_passkey or unlock_recovery ), the result ( outcome ) and a count ( count : the recovery attempts for your workspace in the last hour, for unlock_recovery only). Counts only: no key, no code, no token, no IP address and no text.',
+    'Key-setup records. One line per key setup or unlock, and one per passkey unlock that did not work in the browser (at most three per sign-in): the time ( ts ), a request id ( request_id ), your workspace id ( tenant_id ), what was done ( action : enroll , unlock_passkey or unlock_recovery ), the result ( outcome ), a count ( count : the recovery attempts for your workspace in the last hour, for unlock_recovery only) and, for such a failed unlock and for a recovery-code unlock after it, why it did not work ( reason : one of nine fixed names, such as not_allowed or prf_missing ), how the passkey was reached ( attach : platform , cross-platform or unknown ) and its connection ( transport : internal , hybrid , usb , nfc , ble or unknown ). Fixed values and counts only: no key, no code, no token, no passkey id, no IP address and no text.',
     'Recovery-attempt counter. For each workspace, and for each keyed hash of an IP address, the times of the recovery attempts in the last hour. It is used to allow 5 attempts per hour for each. An entry is dropped once its times are older than one hour, the next time an attempt is counted.',
     'Your wrapped workspace key, in the database. One row per passkey and one recovery row ( key_wraps ): your workspace id, a wrap id, the kind ( passkey or recovery ), a key version, the wrapped key ( sealed_dek ) and the time it was made. A passkey row also holds the passkey’s credential id and a salt, and can hold its public key and signature counter.',
     'Your wrapped workspace key, beside your assistant’s access. When a sign-in unlocks the workspace key, that assistant’s access also holds the key wrapped under its current access token and under its current refresh token ( session_wraps ), with a key version. They are replaced when the tokens are renewed, and removed when the access is revoked or removed from the file.',
     'The tool also removes the wrapped key rows from the database and the wrapped keys beside the workspace’s access.',
   ]) assert.ok(privacy.includes(t), `privacy: ${t}`);
-  assert.ok(security.includes('Only when someone sets up or uses a workspace key: each key setup or unlock writes one record: the time, a request id, your workspace id, what was done, the result and a count of recovery attempts. It holds no key, no code, no token, no IP address and no text.'), 'security: key-setup record');
+  assert.ok(security.includes('Only when someone sets up or uses a workspace key: each key setup or unlock writes one record, and so does each passkey unlock that did not work in the browser (at most three per sign-in): the time, a request id, your workspace id, what was done, the result, a count of recovery attempts and, after such a failed unlock, why it did not work and how the passkey was reached, as fixed values. It holds no key, no code, no token, no passkey id, no IP address and no text.'), 'security: key-setup record');
   // The key list is closed: exactly these four records.
   const m = /<p>The records below are created only when someone sets up or uses a workspace key on the sign-in page:<\/p>\s*<ul>([\s\S]*?)<\/ul>/.exec(h);
   assert.ok(m, 'privacy: key list');
@@ -593,5 +622,25 @@ test('site pages (flag-on records): the workspace-key records, word for word, ma
   ]) assert.ok(overclaims(bad).length > 0 || /recover(y)? code/i.test(bad), `claim ban reaches: ${bad}`);
   for (const bad of ['The wrapped key protects your workspace.', 'Without the passkey your notes cannot be read.', 'A lost recovery option cannot be recovered.', 'Your workspace key keeps it private.']) {
     assert.match(bad, PROTECTS, `protect ban reaches: ${bad}`);
+  }
+});
+
+// Review r1 P2-3 of #69: an upload is kept up to 24 hours before its preview and the preview up to 24 hours after it, so text
+// sent in parts can stay up to 48 hours. Every place that states it says so; none reads as 24 hours in total.
+test('site pages and docs: notes sent in parts are kept up to 24 hours before the preview and up to 24 hours after it (48 hours at most)', () => {
+  const privacy = plain(read('privacy'));
+  const hosting = readFileSync(join(ROOT, 'docs', 'hosting.md'), 'utf8');
+  assert.equal(UPLOAD_TTL_MS, 24 * 3_600_000, 'an upload, and the preview made from it, each last 24 hours');
+  for (const t of [
+    'notes sent in parts and their preview (up to 24 hours before the preview and up to 24 hours after it, 48 hours at most)',
+    'notes sent in parts and their preview after 48 hours at most: up to 24 hours before the preview and up to 24 hours after it',
+  ]) assert.ok(privacy.includes(t), t);
+  for (const t of [
+    'for notes sent in parts, up to 24 hours before the preview and up to 24 hours after it, 48 hours at most',
+    "(it states how long notes sent in parts are kept: up to 24 hours before the preview and up to 24 hours after it, 48 hours at most)",
+  ]) assert.ok(hosting.includes(t), t);
+  for (const m of [UPLOAD_DISK_FULL, UPLOAD_STORE_FULL]) assert.ok(m.includes('up to 24 hours before the preview and up to 24 hours after it (48 hours at most)'), m);
+  for (const t of [privacy, hosting]) {
+    assert.doesNotMatch(t, /their preview (?:for up to|after) 24 hours\b|up to 24 hours for an upload and its preview|the 24-hour upload retention/, 'no 24 hours in total');
   }
 });

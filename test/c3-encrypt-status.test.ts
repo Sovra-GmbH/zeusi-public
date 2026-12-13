@@ -17,7 +17,7 @@ import { listMigrations, migrate, MIGRATIONS_DIR } from '../src/migrate.ts';
 import { TenantDirectory } from '../src/tenants.ts';
 import { pgliteDb } from './pglite-db.ts';
 import { safeMkdtemp } from './helpers/safe-tmp.ts';
-import { asLogin, asOwner, OWNER_SQL, plantInWorkspace, plantTeam, SHA, TEAM_MARKER, tenantTestDb } from './helpers/tenant-fixture.ts';
+import { asLogin, asOwner, OWNER_SQL, plantInWorkspace, plantWork, SHA, WORK_MARKER, tenantTestDb } from './helpers/tenant-fixture.ts';
 
 const CLI = fileURLToPath(new URL('../src/cli.ts', import.meta.url));
 const MARK = 'platypuscanarybody';
@@ -30,7 +30,7 @@ const CRED = Buffer.from('credential-id-quollcanary', 'utf8');
 const SALT = Buffer.alloc(32, 0x7e);
 const SEALED = Buffer.concat([Buffer.of(0x01), Buffer.from('sealed-dek-bilbycanary'.padEnd(60, 'z'), 'utf8')]);
 const CANARIES = [
-  MARK, URI, VAULT_PATH, QUAR_URI, ALLOW_URI, 'wombatcanary', 'echidnacanary', WRAP_ID, 'numbatcanary', TEAM_MARKER, 'wombatworkspaceb',
+  MARK, URI, VAULT_PATH, QUAR_URI, ALLOW_URI, 'wombatcanary', 'echidnacanary', WRAP_ID, 'numbatcanary', WORK_MARKER, 'wombatworkspaceb',
   'quollcanary', 'bilbycanary', SHA,
   ...[CRED, SALT, SEALED].flatMap((b) => [b.toString('hex'), b.toString('base64'), b.toString('base64url'), b.toString('hex').slice(0, 16)]),
 ];
@@ -64,7 +64,7 @@ async function catalogState(d: Db): Promise<unknown> {
 
 before(async () => {
   db = await tenantTestDb({ writer: true });
-  await plantTeam(db);
+  await plantWork(db);
   const login = asLogin(db, 'zeusi_tenant_admin');
   dir = new TenantDirectory({ connectAdmin: async () => { connects++; return login(); } });
   A = ((await dir.provision('github:501')) as { tenantId: string }).tenantId;
@@ -161,7 +161,7 @@ test('encrypt-status writes nothing: catalog and workspace unchanged; it runs in
   assert.equal(await asOwner(db, async () => (await db.query<{ u: string }>('SELECT current_user::text AS u')).rows[0]!.u), 'postgres');
 });
 
-test('encrypt-status refuses a malformed or team id before connecting, an unknown workspace, and a missing schema', async () => {
+test('encrypt-status refuses a malformed or work id before connecting, an unknown workspace, and a missing schema', async () => {
   const before0 = connects;
   for (const bad of ['work', 'zt_x', `${A}; DROP SCHEMA zeusi`, `${A.toUpperCase()}`, '', 'zeusi', `"${A}"`]) {
     await assert.rejects(encryptStatus(dir, bad), /not a workspace id/, bad);

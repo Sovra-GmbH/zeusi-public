@@ -14,7 +14,7 @@
 // (root on the machine, the host, a volume snapshot) has that key, and the operator holds every
 // source_uri in the database, so they can recompute the HMAC and match lines. It keeps paths out of
 // casual reads, greps and log scraping of the ledger only. Later chips derive K_hash from the
-// workspace key instead (uri_key "dek-v<n>"); the C2 key file can then be deleted. the team's own
+// workspace key instead (uri_key "dek-v<n>"); the C2 key file can then be deleted. Sovra's own
 // ledger is unchanged (D4).
 
 import { createHmac, randomBytes } from 'node:crypto';

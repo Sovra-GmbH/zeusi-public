@@ -48,7 +48,7 @@ before(async () => {
      VALUES (now(), current_date, 'zeus', 'note', 'private synthetic', 'personal', 'manual', 'zeusi:test/personal-ep', now(), decode($1, 'hex'), $2)`, [SHA, run]);
   await db.query(
     `INSERT INTO zeusi.facts (kind, text, scope, source_kind, source_uri, source_ts, source_sha256, ingest_run_id)
-     VALUES ('other', 'public synthetic', 'work', 'manual', 'zeusi:test/team-fact', now(), decode($1, 'hex'), $2)`, [SHA, run]);
+     VALUES ('other', 'public synthetic', 'work', 'manual', 'zeusi:test/work-fact', now(), decode($1, 'hex'), $2)`, [SHA, run]);
 });
 after(async () => db.close());
 
@@ -123,8 +123,8 @@ test('U3: readers see no personal row in any content table', async () => {
         const n = (await db.query<{ n: number }>(`SELECT count(*)::int AS n FROM zeusi.${t} WHERE scope = 'personal'`)).rows[0]!.n;
         assert.equal(n, 0, `${role} sees no personal rows in ${t}`);
       }
-      const pub = (await db.query<{ n: number }>(`SELECT count(*)::int AS n FROM zeusi.facts WHERE source_uri = 'zeusi:test/team-fact'`)).rows[0]!.n;
-      assert.equal(pub, 1, `${role} sees team rows`);
+      const pub = (await db.query<{ n: number }>(`SELECT count(*)::int AS n FROM zeusi.facts WHERE source_uri = 'zeusi:test/work-fact'`)).rows[0]!.n;
+      assert.equal(pub, 1, `${role} sees work rows`);
     });
   }
   // The owner sees them (they exist).

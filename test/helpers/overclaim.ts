@@ -1,9 +1,9 @@
 // The privacy / encryption over-claim ban (docs/plans/site-wow.md check g; review r1 F2 of PR #35), shared by
 // test/site.test.ts (shipped site files AND the server's served copy) and test/site-terminal.test.ts (the live
 // zeusi_startup reply). Today's truth: another user's Zeusi sign-in cannot read a workspace (src/tenants.ts
-// router). With ZEUSI_WORKSPACE_ENCRYPTION=on, a new personal workspace is born encrypted
-// (src/mcp.ts tenantSignupSetup, src/tenants.ts provision) and its key opens only with a passkey PRF,
-// a recovery code or a live session token (src/workspace-keys.ts; the OAuth store
+// router). The workspace encryption flag is on in production (live config, encryption lane read 21 Nov 2026: Fly
+// release v32), so every new personal workspace is born encrypted (src/mcp.ts:312, src/tenants.ts:840,847) and its
+// key opens only with a passkey PRF, a recovery code or a live session token (src/workspace-keys.ts; the OAuth store
 // keeps only token hashes). The server still decrypts while you are signed in, so nothing is end-to-end encrypted.
 // The ONLY encryption wording allowed is: the one negative sentence in ALLOWED_ENCRYPTION (everywhere), and the
 // owner-approved line OWNER_ENCRYPTION_LINE (site files only, siteOverclaims). Every other "encrypt" (a "New personal
@@ -14,8 +14,10 @@ import * as onboarding from '../../src/onboarding.ts';
 import * as mcpServer from '../../src/mcp-server.ts';
 import * as workspaceWrite from '../../src/workspace-write.ts';
 import * as readRoute from '../../src/read-route.ts';
+import * as localEmbedCopy from '../../src/local-embed-copy.ts';
+import * as search from '../../src/search.ts';
 
-const SUBJECT = String.raw`(?:we|us|our (?:team|staff|engineers|admins?)|staff|operators?|admins?|administrators?|the people who run (?:it|zeusi)|zeusi|team|anyone|no ?one|nobody)`;
+const SUBJECT = String.raw`(?:we|us|our (?:team|staff|engineers|admins?)|staff|operators?|admins?|administrators?|the people who run (?:it|zeusi)|zeusi|sovra|anyone|no ?one|nobody)`;
 const CANT = String.raw`(?:never|do not|don['’]t|does not|doesn['’]t|can ?not|can['’]t|won['’]t|will not|are unable to|is unable to)`;
 
 export const OVERCLAIM: readonly RegExp[] = [
@@ -25,7 +27,7 @@ export const OVERCLAIM: readonly RegExp[] = [
   /\bno(?:body|[- ]one) else\b/i, // "nobody else can see/read", "no one else has access"
   new RegExp(String.raw`\b${SUBJECT} ${CANT} (?:even )?(?:see|read|access|look at|view)\b`, 'i'), // "we never see", "operators cannot read", "nobody can see"
   /\b(?:nobody|no[- ]?one)(?: but you)? (?:else )?(?:can|could|will|is able to|has access)\b/i, // "nobody can read it", "no one but you can see it"
-  /\bno access to your\b/i, /\bnot even (?:us|we|our|the|zeusi|team|operators?|admins?|staff)\b/i,
+  /\bno access to your\b/i, /\bnot even (?:us|we|our|the|zeusi|sovra|operators?|admins?|staff)\b/i,
   /\bcan(?:not|['’]t| not) (?:see|read|access|view) your\b/i, // "can't see your", "cannot read your"
   /(?<!\bnot )\bhidden from (?:us|everyone|operators?|staff|admins?|the people who run)\b/i,
 ];
@@ -102,12 +104,14 @@ const EMPTY_STATUS: onboarding.OnboardingStatus = {
  * The server's user- and model-facing copy as it is served: every exported string (and string inside an
  * exported array / object) of src/about.ts, src/onboarding.ts, src/mcp-server.ts and src/workspace-write.ts
  * (its refusals, C6 KTD14: WORKSPACE_CHANGING, WORKSPACE_LOCKED) and src/read-route.ts (C7 KTD13: WORKSPACE_READ_LOCKED,
- * WORKSPACE_READ_CHANGING), plus the rendered
- * welcome, zeusi://about, MCP instructions, empty states and onboarding status for every connection form.
+ * WORKSPACE_READ_CHANGING) and src/local-embed-copy.ts (the meaning search notices, rendered too) and src/search.ts (the
+ * zeusi_search notices of the plain route: LEXICAL_ONLY_NOTICE and PERSONAL_LEXICAL_NOTICE), plus the rendered
+ * welcome, zeusi://about, MCP instructions, empty states and onboarding status for every connection form, and the
+ * "What Zeusi is" startup field and dashboard intro panels.
  */
 export function serverCopy(): Array<[string, string]> {
   const out: Array<[string, string]> = [];
-  for (const [mod, ns] of [['src/about.ts', about], ['src/onboarding.ts', onboarding], ['src/mcp-server.ts', mcpServer], ['src/workspace-write.ts', workspaceWrite], ['src/read-route.ts', readRoute]] as const) {
+  for (const [mod, ns] of [['src/about.ts', about], ['src/onboarding.ts', onboarding], ['src/mcp-server.ts', mcpServer], ['src/workspace-write.ts', workspaceWrite], ['src/read-route.ts', readRoute], ['src/local-embed-copy.ts', localEmbedCopy], ['src/search.ts', search]] as const) {
     for (const [name, v] of Object.entries(ns)) {
       if (typeof v === 'function') continue;
       const s: string[] = [];
@@ -115,9 +119,14 @@ export function serverCopy(): Array<[string, string]> {
       for (const x of s) out.push([`${mod} ${name}`, x]);
     }
   }
+  // What Zeusi is (docs/plans/2026-12-08-what-zeusi-is.md): the startup field and the dashboard intro, as rendered.
+  out.push(['whatZeusiIsJson()', JSON.stringify(about.whatZeusiIsJson())]);
+  out.push(['introPanels()', JSON.stringify(about.introPanels())]);
+  out.push(['meaningQueryTooLongNotice(2000)', localEmbedCopy.meaningQueryTooLongNotice(2000)]);
+  out.push(['meaningPartialNotice(3, 10)', localEmbedCopy.meaningPartialNotice(3, 10)]);
   const bools = [true, false];
   for (const f of bools) out.push([`welcomeMarkdown(fillMemoryLine(${f}))`, about.welcomeMarkdown(about.fillMemoryLine(f))]);
-  for (const w of bools) for (const ws of ['team', 'personal'] as const) for (const f of bools) {
+  for (const w of bools) for (const ws of ['work', 'personal'] as const) for (const f of bools) {
     out.push([`aboutMarkdown(${w}, ${ws}, ${f})`, about.aboutMarkdown(w, ws, f)]);
     out.push([`mcpInstructions(${w}, ${ws}, ${f})`, mcpServer.mcpInstructions(w, ws, f)]);
   }
@@ -129,7 +138,7 @@ export function serverCopy(): Array<[string, string]> {
   }
   for (const s of [EMPTY_STATUS, { ...EMPTY_STATUS, empty: false }]) {
     for (const fill of ['on', 'reconnect', 'off'] as const) out.push([`onboardingJson(personal, ${fill}, empty=${s.empty})`, JSON.stringify(onboarding.onboardingJson(s, 'personal', fill))]);
-    out.push([`onboardingJson(team, empty=${s.empty})`, JSON.stringify(onboarding.onboardingJson(s, 'team'))]);
+    out.push([`onboardingJson(work, empty=${s.empty})`, JSON.stringify(onboarding.onboardingJson(s, 'work'))]);
   }
   return out;
 }
